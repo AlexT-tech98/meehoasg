@@ -1643,10 +1643,10 @@ var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
     function renderFreshPage(p){var api=endpointForPage(p),fresh=api&&!S.dirty.has(api)&&Date.now()-(S.viewAt[api]||0)<60000;if(!fresh)return false;if(p==='dashboard'&&S.data.dashboard)renderDashboard();else if(p==='production'&&S.data.production)renderProduction();else if(p==='orders'&&S.data.orders)renderOrders();else if(p==='debt'&&S.data.debt)renderDebt();else if(p==='payment'&&S.data.payment)renderPayment();else return false;return true;}
     async function signIn() {
         var u=document.getElementById('loginUser'),p=document.getElementById('loginPass');showLoginError('');loginBusy(1);
-        try{var r=validateBuild(await gas('loginAndBootstrap',{username:u?u.value:'',password:p?p.value:'',today:today()}));if(!r.ok)throw responseError(r);S.token=r.token;storageSet('mee_token',S.token);S.user=r.user;S.options=Object.assign(S.options,r.options||{},{statuses:PRODUCTION_STATUSES.slice()});showApp();if(!applyInitialBootstrap(r.initial))await loadPage(defaultPage(),true);}catch(e){showLoginError(e.message);toast(e.message,1);}finally{loginBusy(0);}
+        try{var r=validateBuild(await gas('loginAndBootstrap',{username:u?u.value:'',password:p?p.value:'',today:today()}));if(!r.ok)throw responseError(r);S.token=r.token;storageSet('mee_token',S.token);S.user=r.user;S.options=Object.assign(S.options,r.options||{},{statuses:PRODUCTION_STATUSES.slice()});showApp();if(!applyInitialBootstrap(r.initial))await loadPage(defaultPage(),true);await openLinkedOrder();}catch(e){showLoginError(e.message);toast(e.message,1);}finally{loginBusy(0);}
     }
     async function boot() {
-        if(!S.token)return;showBootSplash();try{var r=validateBuild(await gas('getCurrentUserAndBootstrap',{today:today()}));if(!r.ok)throw responseError(r);S.user=r.user;showApp();if(!applyInitialBootstrap(r.initial))await loadPage(defaultPage(),true);}catch(e){if(authError(e.code,e.message)){storageRemove('mee_token');S.token='';}hideBootSplash();var a=document.getElementById('login'),b=document.getElementById('app');if(a)a.classList.remove('hidden');if(b)b.classList.add('hidden');showLoginError(authError(e.code,e.message)?e.message:'Kết nối tạm thời chưa ổn. Phiên đăng nhập vẫn được giữ; hãy tải lại trang.');}
+        if(!S.token)return;showBootSplash();try{var r=validateBuild(await gas('getCurrentUserAndBootstrap',{today:today()}));if(!r.ok)throw responseError(r);S.user=r.user;showApp();if(!applyInitialBootstrap(r.initial))await loadPage(defaultPage(),true);await openLinkedOrder();}catch(e){if(authError(e.code,e.message)){storageRemove('mee_token');S.token='';}hideBootSplash();var a=document.getElementById('login'),b=document.getElementById('app');if(a)a.classList.remove('hidden');if(b)b.classList.add('hidden');showLoginError(authError(e.code,e.message)?e.message:'Kết nối tạm thời chưa ổn. Phiên đăng nhập vẫn được giữ; hãy tải lại trang.');}
     }
     async function go(p){if(!pageAllowed(p))p=defaultPage();S.page=p;goActive();await loadPage(p,false);}
     async function loadPage(p,force){if(force===void 0)force=false;if(!pageAllowed(p)){var d=defaultPage();if(p!==d)return go(d);return;}if(!force&&renderFreshPage(p))return;var f={dashboard:loadDashboard,production:loadProduction,orders:loadOrdersPage,debt:loadDebt,payment:loadPayment,kpi:loadKpiPage,flowers:loadFlowers,admin:loadAdmin}[p];return (f||loadOrdersPage)(force);}
@@ -2172,6 +2172,17 @@ if(window.MEE_SHELL_CONTENT_SYNC)window.MEE_SHELL_CONTENT_SYNC();if(window.MEE_V
     '</div>' +
     '<div class="debt-mobile">' + (cards || empty()) + '</div>';
 if(window.MEE_SHELL_CONTENT_SYNC)window.MEE_SHELL_CONTENT_SYNC();if(window.MEE_V364_CONTENT_SYNC)window.MEE_V364_CONTENT_SYNC();}
+    async function openLinkedOrder() {
+        var url = new URL(window.location.href);
+        var id = url.searchParams.get('order');
+        if (!id) return;
+        try {
+            await ensureOrderDetail(id);
+            openDrawer(id, S.page);
+        } catch (e) {
+            toast(e.message, 1);
+        }
+    }
     function openDrawer(id,context){
       var o=orderById(id);if(!o)return;
       S.currentDrawer=id;S.drawerContext=context||S.page;

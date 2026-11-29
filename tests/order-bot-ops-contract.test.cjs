@@ -980,7 +980,7 @@ note: “Chúc mừng ngày nhận bằng thật rạng rỡ!”`;
   assert.equal(newDraft.fields.note, '“Chúc mừng ngày nhận bằng thật rạng rỡ!”');
   // STRICT NO-GUESSING: flower and shipping must NOT be inherited from old draft or guessed
   assert.equal(newDraft.fields.flower, undefined, 'Must NOT inherit or guess flower');
-  assert.equal(newDraft.fields.shipping, undefined, 'Must NOT inherit or guess shipping');
+  assert.equal(newDraft.fields.shipping, 'Shop book ship', 'The new draft infers shop delivery from its own address');
   assert.equal(newDraft.sampleRefs.length, 1);
   assert.equal(newDraft.sampleRefs[0].fileId, 'nhu_photo_1');
   assert.equal(newDraft.sampleRefs[0].data_url, undefined);
@@ -993,12 +993,12 @@ note: “Chúc mừng ngày nhận bằng thật rạng rỡ!”`;
   assert.ok(photoReply.includes('còn lại: 150.000 đ'));
   assert.ok(!photoReply.includes('[Khách báo:'));
   assert.ok(photoReply.includes('mẫu hoa'));
-  assert.ok(photoReply.includes('hình thức ship'));
+  assert.ok(photoReply.includes('Shop book ship'));
 
-  // 4. /confirm MUST be blocked while flower and shipping are missing (zero OPS calls)
+  // 4. /confirm must be blocked while the flower is missing.
   const missing = requiredMissing(newDraft);
   assert.ok(missing.includes('mẫu hoa'));
-  assert.ok(missing.includes('hình thức ship'));
+  assert.ok(!missing.includes('hình thức ship'));
 
   await handleTelegramWebhook(
     makeWebhookRequest({
@@ -1007,7 +1007,7 @@ note: “Chúc mừng ngày nhận bằng thật rạng rỡ!”`;
     }),
     env
   );
-  assert.equal(opsCalls.length, 0, '/confirm must be blocked when flower & shipping are missing');
+  assert.equal(opsCalls.length, 0, '/confirm must be blocked when the flower is missing');
 
   // 5. Duplicate Telegram delivery of the same update_id must be ignored cleanly
   const resDup = await handleTelegramWebhook(
@@ -1028,7 +1028,7 @@ note: “Chúc mừng ngày nhận bằng thật rạng rỡ!”`;
   const draftsAfterDup = await loadDrafts(db, 5252724920);
   assert.equal(Object.keys(draftsAfterDup).filter(k => !k.startsWith('__')).length, 2, 'Duplicate update_id must not create 3rd draft');
 
-  // 6. Supplement missing flower + shipping, then /confirm -> OPS gets exact 350k, unpaid payment, deposit in note, 1 photo
+  // 6. Add the flower, then confirm the exact 350k order and its deposit.
   await handleTelegramWebhook(
     makeWebhookRequest({
       update_id: 99603,
@@ -1036,7 +1036,7 @@ note: “Chúc mừng ngày nhận bằng thật rạng rỡ!”`;
         message_id: 12,
         chat: { id: 5252724920, type: 'private' },
         from: { id: 5252724920 },
-        text: 'mẫu hoa: Bó hướng dương tốt nghiệp\nhình thức: Shop book ship'
+        text: 'mẫu hoa: Bó hướng dương tốt nghiệp'
       }
     }),
     env
@@ -1293,7 +1293,7 @@ test('Contract 13: Repeated /new on empty draft does not spawn duplicate drafts;
   assert.equal(d.fields.flowerTotal, '420000');
   assert.equal(d.fields.depositAmount, 200000);
   assert.equal(d.fields.address, '99 Nguyễn Huệ, Q.1');
-  assert.equal(d.fields.shipping, undefined, 'Address alone must never guess shipping');
+  assert.equal(d.fields.shipping, 'Shop book ship', 'Address alone defaults to shop delivery');
 });
 
 // ---------------------------------------------------------------------------
