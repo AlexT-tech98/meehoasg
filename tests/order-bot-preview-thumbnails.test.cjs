@@ -20,6 +20,14 @@ const R2_BUCKET = 'meehoasg-website-media';
 
 const sha256Hex = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 
+function futureDate(daysAhead = 2) {
+  const dt = new Date(Date.now() + daysAhead * 24 * 60 * 60 * 1000);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return { iso: `${y}-${m}-${d}`, dmy: `${d}/${m}/${y}` };
+}
+
 function evidenceSignature(actor, requestId, bucket, filePath, expiresAt, storage = 'r2') {
   const parts = [actor, requestId, bucket, filePath, String(expiresAt)];
   if (storage === 'r2' || storage === 'r2-backup') parts.push(storage);
@@ -407,7 +415,7 @@ describe('Order Bot Preview Thumbnails (OPS v33 Direct R2 Staging)', () => {
             { file_id: 'f_preview_320', file_unique_id: 'u_320', width: 240, height: 320, file_size: previewJpegBytes.length },
             { file_id: 'f_full_1280', file_unique_id: 'u_1280', width: 960, height: 1280, file_size: fullJpegBytes.length }
           ],
-          caption: 'Khách: Trần Lê Minh Phát\nMẫu: Ly 1 bông như mẫu\nTổng 260k cọc 130k\nNhận lúc 10:00 ngày 28/11/2026\nGhé lấy'
+          caption: `Khách: Trần Lê Minh Phát\nMẫu: Ly 1 bông như mẫu\nTổng 260k cọc 130k\nNhận lúc 10:00 ngày ${futureDate(2).dmy}\nGhé lấy`
         }
       }), env);
 
@@ -498,7 +506,7 @@ describe('Order Bot Preview Thumbnails (OPS v33 Direct R2 Staging)', () => {
           chat: { id: OWNER_ID, type: 'private' },
           from: { id: OWNER_ID },
           photo: [{ file_id: 'f_only_one', file_unique_id: 'u_only_one' }],
-          caption: 'Khách: Minh Thư\nMẫu: Bó tulip trắng\nTổng 400k cọc 200k\nNhận lúc 14:00 ngày 28/11/2026\nGhé lấy'
+          caption: `Khách: Minh Thư\nMẫu: Bó tulip trắng\nTổng 400k cọc 200k\nNhận lúc 14:00 ngày ${futureDate(2).dmy}\nGhé lấy`
         }
       }), env);
 
@@ -557,7 +565,7 @@ describe('Order Bot Preview Thumbnails (OPS v33 Direct R2 Staging)', () => {
           chat: { id: OWNER_ID, type: 'private' },
           from: { id: OWNER_ID },
           photo: [{ file_id: 'f_retry', file_unique_id: 'u_retry' }],
-          caption: 'Khách: Ngọc Hân\nMẫu: Bó hồng kem\nTổng 300k cọc 150k\nNhận lúc 15:00 ngày 28/11/2026\nGhé lấy'
+          caption: `Khách: Ngọc Hân\nMẫu: Bó hồng kem\nTổng 300k cọc 150k\nNhận lúc 15:00 ngày ${futureDate(2).dmy}\nGhé lấy`
         }
       }), env);
 
@@ -626,7 +634,7 @@ describe('Order Bot Preview Thumbnails (OPS v33 Direct R2 Staging)', () => {
           chat: { id: OWNER_ID, type: 'private' },
           from: { id: OWNER_ID },
           photo: [{ file_id: 'f_fail', file_unique_id: 'u_fail' }],
-          caption: 'Khách: Quốc Bảo\nMẫu: Bó hướng dương\nTổng 350k cọc 200k\nNhận lúc 11:00 ngày 28/11/2026\nGhé lấy'
+          caption: `Khách: Quốc Bảo\nMẫu: Bó hướng dương\nTổng 350k cọc 200k\nNhận lúc 11:00 ngày ${futureDate(2).dmy}\nGhé lấy`
         }
       }), env);
 

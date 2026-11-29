@@ -20,6 +20,14 @@ const R2_BUCKET = 'meehoasg-website-media';
 
 const sha256Hex = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 
+function futureDate(daysAhead = 2) {
+  const dt = new Date(Date.now() + daysAhead * 24 * 60 * 60 * 1000);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return { iso: `${y}-${m}-${d}`, dmy: `${d}/${m}/${y}` };
+}
+
 function evidenceSignature(actor, requestId, bucket, filePath, expiresAt, storage = 'r2') {
   const parts = [actor, requestId, bucket, filePath, String(expiresAt)];
   if (storage === 'r2' || storage === 'r2-backup') parts.push(storage);
@@ -288,13 +296,14 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
     };
 
     try {
+      const target = futureDate(2);
       // A. Bankfull / Deposit draft MUST reject bill photo cleanly explaining bills are only for Full Paid
       await workerMod.handleTelegramWebhook(makeWebhookReq({
         update_id: 80001,
         message: {
           message_id: 1, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID },
           photo: [{ file_id: 'f_bf', file_unique_id: 'u_bf' }],
-          caption: 'Mẫu: Ly 1 bông\nBankfull 260k\nKhách: Minh\n28/11/2026\n16h\nGhé lấy'
+          caption: `Mẫu: Ly 1 bông\nBankfull 260k\nKhách: Minh\n${target.dmy}\n16h\nGhé lấy`
         }
       }), env);
       const bankfullButtons = sent.at(-1).reply_markup.inline_keyboard.flat().map(b => b.text);
@@ -316,7 +325,7 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
         message: {
           message_id: 3, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID },
           photo: [{ file_id: 'f_fp_sample', file_unique_id: 'u_fp_sample' }],
-          caption: 'Mẫu: Bó hồng đỏ\nFullpaid 280k\nKhách: Gia Huy\n28/11/2026\n15h\nGhé lấy'
+          caption: `Mẫu: Bó hồng đỏ\nFullpaid 280k\nKhách: Gia Huy\n${target.dmy}\n15h\nGhé lấy`
         }
       }), env);
       const fpBeforeBillMsg = sent.at(-1);
@@ -425,13 +434,14 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
     };
 
     try {
+      const target = futureDate(2);
       // Exact caption from Owner Screenshot 3
       await workerMod.handleTelegramWebhook(makeWebhookReq({
         update_id: 80101,
         message: {
           message_id: 11, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID },
           photo: [{ file_id: 'f_ss3', file_unique_id: 'u_ss3' }],
-          caption: 'Ly mix như mẫu\nBankfull 450k\nAn\nSdt0986441540\n28/11/2026\n18h\nNhận tại shop\nTag note free: One year down, forever to go.\nHappy 1st Wedding Anniversary, my love! ❤'
+          caption: `Ly mix như mẫu\nBankfull 450k\nAn\nSdt0986441540\n${target.dmy}\n18h\nNhận tại shop\nTag note free: One year down, forever to go.\nHappy 1st Wedding Anniversary, my love! ❤`
         }
       }), env);
 
@@ -464,7 +474,7 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
         message: {
           message_id: 13, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID },
           photo: [{ file_id: 'f_ss2', file_unique_id: 'u_ss2' }],
-          caption: 'Mẫu: Ly 1 bông như mẫu\nBankfull 260k\nTên khách: Ngọc Tâm\nThời gian nhận hoa: - 16h\nngày 28/11/2026\nGhé lấy\nTag note: Khách lấy thiệp trống đã thu 10k rồi'
+          caption: `Mẫu: Ly 1 bông như mẫu\nBankfull 260k\nTên khách: Ngọc Tâm\nThời gian nhận hoa: - 16h\nngày ${target.dmy}\nGhé lấy\nTag note: Khách lấy thiệp trống đã thu 10k rồi`
         }
       }), env);
       const drafts3 = await d1Store.loadDrafts(botD1, OWNER_ID);
@@ -478,6 +488,7 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
 
   test('3. Concise, clean message layout: zero raw *markdown*, zero R2 jargon, minimal icons, compact VN date', async () => {
     const { coreMod, workerMod } = await loadModules();
+    const target = futureDate(2);
     const draft = {
       id: 'draft-000000-85ba73',
       status: 'pending',
@@ -488,7 +499,7 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
         flower: 'Ly mix như mẫu',
         flowerTotal: '450000',
         paymentState: 'bankfull',
-        date: '2026-11-28',
+        date: target.iso,
         time: '18:00',
         shipping: 'Ghé lấy',
         tagNoteFree: 'Happy Anniversary!'
@@ -502,9 +513,9 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
 
     assert.ok(!plain.includes('*ĐƠN NHÁP'), 'Must not output raw markdown asterisks');
     assert.ok(!plain.includes('đã lưu trên R2'), 'Must not include technical R2 jargon');
-    assert.ok(plain.includes('28/11/2026'), 'Must format date cleanly as DD/MM/YYYY');
+    assert.ok(plain.includes(target.dmy), 'Must format date cleanly as DD/MM/YYYY');
     assert.ok(plain.includes('An · 0986441540'), 'Must group customer and phone on one concise line');
-    assert.ok(plain.includes('18:00 · 28/11/2026 · Ghé lấy'), 'Must group time, date, and shipping on one concise line');
+    assert.ok(plain.includes(`18:00 · ${target.dmy} · Ghé lấy`), 'Must group time, date, and shipping on one concise line');
     assert.ok(!/[🧑‍💼👤📞🌸💰💳📅⏰🚚💌🎀✨📜🧮📷📋🆕💡]/u.test(plain), 'Must remove cluttered per-line icons');
     assert.ok(formatted.includes('<b>ĐƠN NHÁP #85ba73</b>'));
     assert.ok(formatted.includes('<b>Tag note free:</b> Happy Anniversary!'));
@@ -549,7 +560,7 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
         message: {
           message_id: 21, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID },
           photo: [{ file_id: 'f_luuy1', file_unique_id: 'u_luuy1' }],
-          caption: 'Khách: Minh Anh\nSĐT: 0909123456\nMẫu: Bó hồng pastel\nTổng 500k cọc 250k\n28/11/2026\n15h\nShop book ship\nĐịa chỉ: 123 Nguyễn Huệ Q1\nLưu ý khách: gói giấy màu kem, chọn hoa nụ tươi\nGiao gọi trước 15 phút\nTag note free: Chúc mừng sinh nhật!'
+          caption: `Khách: Minh Anh\nSĐT: 0909123456\nMẫu: Bó hồng pastel\nTổng 500k cọc 250k\n${futureDate(2).dmy}\n15h\nShop book ship\nĐịa chỉ: 123 Nguyễn Huệ Q1\nLưu ý khách: gói giấy màu kem, chọn hoa nụ tươi\nGiao gọi trước 15 phút\nTag note free: Chúc mừng sinh nhật!`
         }
       }), env);
 

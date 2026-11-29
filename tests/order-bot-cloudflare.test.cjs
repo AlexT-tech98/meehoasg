@@ -26,6 +26,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
 
+function futureDate(daysAhead = 2) {
+  const dt = new Date(Date.now() + daysAhead * 24 * 60 * 60 * 1000);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return { iso: `${y}-${m}-${d}`, dmy: `${d}/${m}/${y}` };
+}
+
 // Create mock D1 database based on in-memory SQLite executing schema.sql
 function createMockD1() {
   const sqlite = new DatabaseSync(':memory:');
@@ -137,9 +145,10 @@ test('Scenario 1: Full customer message creates accurate draft in D1', async () 
   assert.equal(res1.status, 200);
 
   // 2. Send full order details
+  const target = futureDate(2);
   const fullOrderText = `- Khách: Chị Quỳnh Anh
 - Hoa: Bó hoa cẩm tú cầu tone xanh pastel
-- Ngày: 28/11/2026
+- Ngày: ${target.dmy}
 - Giờ: 10h30
 - Ship: Shop book ship
 - Đc: 456 Hai Bà Trưng, P. Tân Định, Q.1
@@ -165,7 +174,7 @@ test('Scenario 1: Full customer message creates accurate draft in D1', async () 
   assert.ok(drafts.__active);
   const active = drafts[drafts.__active];
   assert.equal(active.fields.customer, 'Chị Quỳnh Anh');
-  assert.equal(active.fields.date, '2026-11-28');
+  assert.equal(active.fields.date, target.iso);
   assert.equal(active.fields.time, '10:30');
   assert.equal(active.fields.shipping, 'Shop book ship');
   assert.equal(active.fields.flowerTotal, '950000');
@@ -197,9 +206,10 @@ test('Scenario 2: Fragmented messages aggregate cohesively into single D1 draft'
   }), env);
 
   // 3. Msg 2: Ngày + Giờ + Ship
+  const target = futureDate(4);
   await handleTelegramWebhook(makeWebhookRequest({
     update_id: 2003,
-    message: { chat: { id: 5252724920, type: 'private' }, from: { id: 5252724920 }, text: 'Ngày: 30/11/2026\nGiờ: 14h00\nShip: Ghé lấy' }
+    message: { chat: { id: 5252724920, type: 'private' }, from: { id: 5252724920 }, text: `Ngày: ${target.dmy}\nGiờ: 14h00\nShip: Ghé lấy` }
   }), env);
 
   // 4. Msg 3: Giá
@@ -212,7 +222,7 @@ test('Scenario 2: Fragmented messages aggregate cohesively into single D1 draft'
   const active = drafts[drafts.__active];
   assert.equal(active.fields.customer, 'Anh Hoàng');
   assert.equal(active.fields.flower, 'Kệ hoa lan hồ điệp');
-  assert.equal(active.fields.date, '2026-11-30');
+  assert.equal(active.fields.date, target.iso);
   assert.equal(active.fields.time, '14:00');
   assert.equal(active.fields.shipping, 'Ghé lấy');
   assert.equal(active.fields.flowerTotal, '2500000');
@@ -559,7 +569,7 @@ test('Scenario 10: Multiple /confirm calls maintain fixed requestId and create s
     message: {
       chat: { id: 5252724920, type: 'private' },
       from: { id: 5252724920 },
-      text: 'Tên: Chị Ánh\nHoa: Bó hồng đỏ\nNgày: 2026-12-01\nGiờ: 09:00\nShip: Ghé lấy\nGiá: 500k'
+      text: `Tên: Chị Ánh\nHoa: Bó hồng đỏ\nNgày: ${futureDate(5).iso}\nGiờ: 09:00\nShip: Ghé lấy\nGiá: 500k`
     }
   }), env);
 
@@ -626,7 +636,7 @@ test('Scenario 11: OPS timeout keeps draft in confirmed state for recovery', asy
     message: {
       chat: { id: 5252724920, type: 'private' },
       from: { id: 5252724920 },
-      text: 'Tên: Chị Vân\nHoa: Bó cúc mẫu đơn\nGiá: 500k\nNgày: 2026-12-05\nGiờ: 11:00\nShip: Ghé lấy'
+      text: `Tên: Chị Vân\nHoa: Bó cúc mẫu đơn\nGiá: 500k\nNgày: ${futureDate(7).iso}\nGiờ: 11:00\nShip: Ghé lấy`
     }
   }), env);
 
@@ -843,7 +853,7 @@ test('Scenario 16: Unverified bill is permanently linked directly into D1 orders
     message: {
       chat: { id: 5252724920, type: 'private' },
       from: { id: 5252724920 },
-      text: 'Tên: Chị Mai\nHoa: Bó hướng dương\nNgày: 2026-12-05\nGiờ: 11:00\nShip: Ghé lấy\nGiá: 650k'
+      text: `Tên: Chị Mai\nHoa: Bó hướng dương\nNgày: ${futureDate(7).iso}\nGiờ: 11:00\nShip: Ghé lấy\nGiá: 650k`
     }
   }), env);
 
@@ -979,7 +989,7 @@ test('Scenario 18: Bill linking failure warns user without false-positive, keeps
     message: {
       chat: { id: 5252724920, type: 'private' },
       from: { id: 5252724920 },
-      text: 'Tên: Chị Hạnh\nHoa: Bó sen hồng\nNgày: 2026-12-08\nGiờ: 08:30\nShip: Ghé lấy\nGiá: 750k'
+      text: `Tên: Chị Hạnh\nHoa: Bó sen hồng\nNgày: ${futureDate(10).iso}\nGiờ: 08:30\nShip: Ghé lấy\nGiá: 750k`
     }
   }), env);
 
@@ -1235,7 +1245,7 @@ test('Scenario 22: Worker restart resets stuck confirming draft and allows idemp
       fields: {
         customer: 'Bác Bình',
         flower: 'Giỏ hoa quả và hoa',
-        date: '2026-12-15',
+        date: futureDate(14).iso,
         time: '15:00',
         shipping: 'Ghé lấy',
         flowerTotal: '1200000'
@@ -1352,7 +1362,7 @@ test('Performance / CPU Benchmark: Worker synchronous CPU time is well under 10m
       message: {
         chat: { id: 5252724920, type: 'private' },
         from: { id: 5252724920 },
-        text: `Tên: Khách ${i}\nHoa: Mẫu hoa số ${i}\nNgày: 2026-12-10\nGiờ: 10:00\nShip: Ghé lấy`
+        text: `Tên: Khách ${i}\nHoa: Mẫu hoa số ${i}\nNgày: ${futureDate(12).iso}\nGiờ: 10:00\nShip: Ghé lấy`
       }
     }), env);
   }
