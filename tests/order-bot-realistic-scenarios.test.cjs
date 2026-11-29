@@ -46,6 +46,7 @@ test('Scenario 1: full floral order details create an accurate, confirmable draf
     'ngày nhận: 2026-12-25',
     'giờ nhận: 09:30',
     'hình thức: Shop book ship',
+    'nguồn: Zalo',
     'địa chỉ: 123 Hai Bà Trưng, Phường Bến Nghé, Quận 1',
     'tổng tiền: 750k',
     'nội dung thiệp: Chúc bạn sinh nhật tràn ngập niềm vui',
@@ -86,6 +87,7 @@ test('Scenario 2: multiple fragmented messages aggregate into a single cohesive 
     'ngày: 28/12/2026',
     'giờ: 15h00',
     'ship: Ghé lấy',
+    'nguồn: Page/IG',
     'giá: 1.2tr',
     'ghi chú: Đính kèm nơ lụa màu be',
   ];
@@ -102,10 +104,11 @@ test('Scenario 2: multiple fragmented messages aggregate into a single cohesive 
   assert.equal(draft.fields.date, '2026-12-28');
   assert.equal(draft.fields.time, '15:00');
   assert.equal(draft.fields.shipping, 'Ghé lấy');
+  assert.equal(draft.fields.orderSource, 'Page/IG');
   assert.equal(draft.fields.flowerTotal, '1200000');
   assert.equal(draft.fields.note, 'Đính kèm nơ lụa màu be');
   assert.equal(isConfirmable(draft), true);
-  assert.equal(draft.history.length, 7, 'all 7 fragments tracked in audit history');
+  assert.equal(draft.history.length, 8, 'all 8 fragments tracked in audit history');
 });
 
 // ---------------------------------------------------------------------------
@@ -583,7 +586,7 @@ test('Confirmed draft rejects further edits until operator un-confirms or create
   handleUpdate({ userId, text: '/new', photoFileId: null, photoCaption: null, isBillHint: false, requestId: 's13-0' });
   handleUpdate({
     userId,
-    text: 'khách: Anh Tuấn\nhoa: Bó hoa ly 500k\nngày: 2026-12-15\ngiờ: 10:00\nship: Ghé lấy',
+    text: 'khách: Anh Tuấn\nhoa: Bó hoa ly 500k\nngày: 2026-12-15\ngiờ: 10:00\nship: Ghé lấy\nnguồn: Zalo',
     photoFileId: null,
     photoCaption: null,
     isBillHint: false,

@@ -569,7 +569,7 @@ test('Scenario 10: Multiple /confirm calls maintain fixed requestId and create s
     message: {
       chat: { id: 5252724920, type: 'private' },
       from: { id: 5252724920 },
-      text: `Tên: Chị Ánh\nHoa: Bó hồng đỏ\nNgày: ${futureDate(5).iso}\nGiờ: 09:00\nShip: Ghé lấy\nGiá: 500k`
+      text: `Tên: Chị Ánh\nHoa: Bó hồng đỏ\nNgày: ${futureDate(5).iso}\nGiờ: 09:00\nShip: Ghé lấy\nNguồn: Zalo\nGiá: 500k`
     }
   }), env);
 
@@ -636,7 +636,7 @@ test('Scenario 11: OPS timeout keeps draft in confirmed state for recovery', asy
     message: {
       chat: { id: 5252724920, type: 'private' },
       from: { id: 5252724920 },
-      text: `Tên: Chị Vân\nHoa: Bó cúc mẫu đơn\nGiá: 500k\nNgày: ${futureDate(7).iso}\nGiờ: 11:00\nShip: Ghé lấy`
+      text: `Tên: Chị Vân\nHoa: Bó cúc mẫu đơn\nGiá: 500k\nNgày: ${futureDate(7).iso}\nGiờ: 11:00\nShip: Ghé lấy\nNguồn: TikTok`
     }
   }), env);
 
@@ -853,7 +853,7 @@ test('Scenario 16: Unverified bill is permanently linked directly into D1 orders
     message: {
       chat: { id: 5252724920, type: 'private' },
       from: { id: 5252724920 },
-      text: `Tên: Chị Mai\nHoa: Bó hướng dương\nNgày: ${futureDate(7).iso}\nGiờ: 11:00\nShip: Ghé lấy\nGiá: 650k`
+      text: `Tên: Chị Mai\nHoa: Bó hướng dương\nNgày: ${futureDate(7).iso}\nGiờ: 11:00\nShip: Ghé lấy\nNguồn: Page/IG\nGiá: 650k`
     }
   }), env);
 
@@ -989,7 +989,7 @@ test('Scenario 18: Bill linking failure warns user without false-positive, keeps
     message: {
       chat: { id: 5252724920, type: 'private' },
       from: { id: 5252724920 },
-      text: `Tên: Chị Hạnh\nHoa: Bó sen hồng\nNgày: ${futureDate(10).iso}\nGiờ: 08:30\nShip: Ghé lấy\nGiá: 750k`
+      text: `Tên: Chị Hạnh\nHoa: Bó sen hồng\nNgày: ${futureDate(10).iso}\nGiờ: 08:30\nShip: Ghé lấy\nNguồn: Threads\nGiá: 750k`
     }
   }), env);
 
@@ -1248,6 +1248,7 @@ test('Scenario 22: Worker restart resets stuck confirming draft and allows idemp
         date: futureDate(14).iso,
         time: '15:00',
         shipping: 'Ghé lấy',
+        orderSource: 'Zalo',
         flowerTotal: '1200000'
       }
     }

@@ -314,7 +314,7 @@ describe('Inline Buttons 1: Encoding, 64-byte Telegram Cap & State-Aware Keyboar
       version: 3,
       fields: {
         sale: 'cmui', customer: 'Khanh', flower: 'Bó hồng', flowerTotal: '350000',
-        date: '2026-12-29', time: '16:00', shipping: 'Ghé lấy', paymentState: 'deposit', depositAmount: 200000
+        date: '2026-12-29', time: '16:00', shipping: 'Ghé lấy', orderSource: 'Zalo', paymentState: 'deposit', depositAmount: 200000
       },
       sampleRefs: [{ fileId: 'f1' }]
     };
@@ -360,7 +360,7 @@ describe('Inline Buttons 2: Photo + Caption -> Tạo đơn (OPS v33 Parity) -> T
       // 1. Owner sends sample photo + full caption
       const res1 = await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(1001, {
         photo: [{ file_id: 'f1', file_unique_id: 'u1' }],
-        caption: 'Khanh Test 0909888123\nmẫu: bó hồng test\nTổng 350k cọc 200k\n29/12 lúc 16h\nGhé lấy\nghi chú: [TEST BTN]'
+        caption: 'Khanh Test 0909888123\nmẫu: bó hồng test\nTổng 350k cọc 200k\n29/12 lúc 16h\nGhé lấy\nNguồn: Zalo\nghi chú: [TEST BTN]'
       })), env);
       assert.equal(res1.status, 200);
 
@@ -408,7 +408,7 @@ describe('Inline Buttons 2: Photo + Caption -> Tạo đơn (OPS v33 Parity) -> T
       // 4. Sending photo + caption directly ALSO works for a new order (and fallback /show + /confirm still work)
       await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(1004, {
         photo: [{ file_id: 'f2', file_unique_id: 'u2' }],
-        caption: 'Minh Anh 0911222333\nmẫu: bó tulip\nTổng 500k cọc 250k\n30/12 lúc 10h\nGhé lấy'
+        caption: 'Minh Anh 0911222333\nmẫu: bó tulip\nTổng 500k cọc 250k\n30/12 lúc 10h\nGhé lấy\nNguồn: TikTok'
       })), env);
       await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(1005, { text: '/show' })), env);
       assert.ok(findButton(tg.sent.at(-1), 'Tạo đơn'), '/show fallback must also attach current draft buttons');
@@ -439,7 +439,7 @@ describe('Inline Buttons 3: Sửa thông tin Flow & Stale Version Invalidation',
 
       await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(2001, {
         photo: [{ file_id: 'f1', file_unique_id: 'u1' }],
-        caption: 'Lan Anh 0901234567\nmẫu: bó hồng pastel\nTổng 350k cọc 200k\n29/12 lúc 14h\nGhé lấy'
+        caption: 'Lan Anh 0901234567\nmẫu: bó hồng pastel\nTổng 350k cọc 200k\n29/12 lúc 14h\nGhé lấy\nNguồn: Page/IG'
       })), env);
       const v1Summary = tg.sent.at(-1);
       const oldCreateBtn = findButton(v1Summary, 'Tạo đơn');
@@ -507,7 +507,7 @@ describe('Inline Buttons 4: Missing Shipping Buttons & Shop Book Ship Address Re
     // Case A: Missing BOTH shipping AND flowerTotal (no address)
     await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(3001, {
       photo: [{ file_id: 'f1', file_unique_id: 'u1' }],
-      caption: 'Khách Thảo My 0909111222\nbó hoa hồng đỏ\n29/12 lúc 16h'
+      caption: 'Khách Thảo My 0909111222\nbó hoa hồng đỏ\n29/12 lúc 16h\nNguồn: Zalo'
     })), env);
     const msg1 = tg.sent.at(-1);
     const shopBtn = findButton(msg1, 'Shop book ship');
@@ -544,7 +544,7 @@ describe('Inline Buttons 4: Missing Shipping Buttons & Shop Book Ship Address Re
     // Case B: Missing ONLY shipping -> tap Ghé lấy -> immediately shows 3 ready buttons with no address reminder
     await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(3005, {
       photo: [{ file_id: 'f2', file_unique_id: 'u2' }],
-      caption: 'Khách Mai 0912345678\nbó cúc họa mi 400k\n30/12 lúc 11h'
+      caption: 'Khách Mai 0912345678\nbó cúc họa mi 400k\n30/12 lúc 11h\nNguồn: Threads'
     })), env);
     const msg5 = tg.sent.at(-1);
     const pickupBtn2 = findButton(msg5, 'Ghé lấy');
@@ -575,7 +575,7 @@ describe('Inline Buttons 5: Hủy nháp, Replaced Draft Invalidation & Owner-Onl
     // Create Draft A
     await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(4001, {
       photo: [{ file_id: 'f1', file_unique_id: 'u1' }],
-      caption: 'Khách A 0901111222\nbó hồng 400k\n29/12 10h\nGhé lấy'
+      caption: 'Khách A 0901111222\nbó hồng 400k\n29/12 10h\nGhé lấy\nNguồn: Zalo'
     })), env);
     const msgA = tg.sent.at(-1);
     const createBtnA = findButton(msgA, 'Tạo đơn');
@@ -624,14 +624,14 @@ describe('Inline Buttons 5: Hủy nháp, Replaced Draft Invalidation & Owner-Onl
     // Create Draft B, then replace active with Draft C (new customer) -> old Draft B button rejected & points to Draft C
     await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(4007, {
       photo: [{ file_id: 'f2', file_unique_id: 'u2' }],
-      caption: 'Chị Bảo 0902222333\nbó hồng B 400k\n29/12 10h\nGhé lấy'
+      caption: 'Chị Bảo 0902222333\nbó hồng B 400k\n29/12 10h\nGhé lấy\nNguồn: Zalo'
     })), env);
     const msgB = tg.sent.at(-1);
     const createBtnB = findButton(msgB, 'Tạo đơn');
 
     await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(4008, {
       photo: [{ file_id: 'f3', file_unique_id: 'u3' }],
-      caption: 'Anh Cường 0903333444\nbó hồng C 550k\n30/12 15h\nGhé lấy'
+      caption: 'Anh Cường 0903333444\nbó hồng C 550k\n30/12 15h\nGhé lấy\nNguồn: Google Map'
     })), env);
     const msgC = tg.sent.at(-1);
     const createBtnC = findButton(msgC, 'Tạo đơn');
@@ -674,7 +674,7 @@ describe('Inline Buttons 6: Anti-Duplicate (Double Tap, Update Replay, Concurren
 
       await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(5001, {
         photo: [{ file_id: 'f1', file_unique_id: 'u1' }],
-        caption: 'Khách Race 0909123456\nmẫu: bó hồng race\nTổng 500k cọc 250k\n29/12 15h\nGhé lấy'
+        caption: 'Khách Race 0909123456\nmẫu: bó hồng race\nTổng 500k cọc 250k\n29/12 15h\nGhé lấy\nNguồn: Zalo'
       })), env);
       const summary = tg.sent.at(-1);
       const createBtn = findButton(summary, 'Tạo đơn');
@@ -726,7 +726,7 @@ describe('Inline Buttons 6: Anti-Duplicate (Double Tap, Update Replay, Concurren
 
       await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(5101, {
         photo: [{ file_id: 'f2', file_unique_id: 'u2' }],
-        caption: 'Khách Retry 0909654321\nmẫu: bó ly\nTổng 600k cọc 300k\n30/12 16h\nGhé lấy'
+        caption: 'Khách Retry 0909654321\nmẫu: bó ly\nTổng 600k cọc 300k\n30/12 16h\nGhé lấy\nNguồn: Zalo'
       })), envRetry);
       const retrySum1 = tg.sent.at(-1);
       const retryBtn1 = findButton(retrySum1, 'Tạo đơn');
@@ -786,7 +786,7 @@ describe('Inline Buttons 7: Deposit <50% Guard, Accessories Qty, Verbatim Captio
           return new Response(`data: ${JSON.stringify({
             candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
               customer: 'Chị Hương', phone: '0909.555.666', flower: 'bó tulip vàng', flowerTotal: 500000,
-              date: '29/12', time: '16:00', shipping: 'Ghé lấy', cardQty: 2, cardText: 'Chúc mừng', bannerQty: 1, bannerText: 'Khai trương'
+              date: '29/12', time: '16:00', shipping: 'Ghé lấy', orderSource: 'Page/IG', cardQty: 2, cardText: 'Chúc mừng', bannerQty: 1, bannerText: 'Khai trương'
             }) }] } }]
           })}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } });
         },
@@ -796,7 +796,7 @@ describe('Inline Buttons 7: Deposit <50% Guard, Accessories Qty, Verbatim Captio
       // Photo + caption with <50% deposit (100k on 500k flower)
       await workerMod.handleTelegramWebhook(makeWebhookReq(makeMsgUpdate(6001, {
         photo: [{ file_id: 'f1', file_unique_id: 'u1' }],
-        caption: 'Chị Hương 0909.555.666 bó tulip vàng 500k, 2 thiệp Chúc mừng, 1 banner Khai trương, cọc 100k, 29/12 16h Ghé lấy'
+        caption: 'Chị Hương 0909.555.666 bó tulip vàng 500k, 2 thiệp Chúc mừng, 1 banner Khai trương, cọc 100k, 29/12 16h Ghé lấy\nNguồn: Page/IG'
       })), env);
       const badDepMsg = tg.sent.at(-1);
       assert.equal(findButton(badDepMsg, 'Tạo đơn'), null, 'Must NOT show Tạo đơn when deposit < 50% flowerTotal');

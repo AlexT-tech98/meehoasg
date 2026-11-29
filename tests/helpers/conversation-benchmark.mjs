@@ -250,7 +250,7 @@ export const CASES = [
     title: 'Tổng 350k cọc 200k → bản tóm tắt có C Mụi trước /confirm; OPS trả paid 200.000 đ, debt 150.000 đ, Telegram báo đúng số OPS',
     gemini: () => ({}),
     steps: [
-      photo('p_dep', 'Tổng 350k cọc 200k\nNhư + 0394200327\n28/12 & 13h30\nmẫu: Bó hồng pastel\nship: Ghé lấy\nnote: "Chúc mừng ngày nhận bằng thật rạng rỡ!"'),
+      photo('p_dep', 'Tổng 350k cọc 200k\nNhư + 0394200327\n28/12 & 13h30\nmẫu: Bó hồng pastel\nship: Ghé lấy\nnguồn: Zalo\nnote: "Chúc mừng ngày nhận bằng thật rạng rỡ!"'),
       '/confirm'
     ],
     check: ({ ops, sent }) => {

@@ -303,7 +303,7 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
         message: {
           message_id: 1, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID },
           photo: [{ file_id: 'f_bf', file_unique_id: 'u_bf' }],
-          caption: `Mẫu: Ly 1 bông\nBankfull 260k\nKhách: Minh\n${target.dmy}\n16h\nGhé lấy`
+          caption: `Mẫu: Ly 1 bông\nBankfull 260k\nKhách: Minh\n${target.dmy}\n16h\nGhé lấy\nNguồn: Zalo`
         }
       }), env);
       const bankfullButtons = sent.at(-1).reply_markup.inline_keyboard.flat().map(b => b.text);
@@ -325,7 +325,7 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
         message: {
           message_id: 3, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID },
           photo: [{ file_id: 'f_fp_sample', file_unique_id: 'u_fp_sample' }],
-          caption: `Mẫu: Bó hồng đỏ\nFullpaid 280k\nKhách: Gia Huy\n${target.dmy}\n15h\nGhé lấy`
+          caption: `Mẫu: Bó hồng đỏ\nFullpaid 280k\nKhách: Gia Huy\n${target.dmy}\n15h\nGhé lấy\nNguồn: Page/IG`
         }
       }), env);
       const fpBeforeBillMsg = sent.at(-1);
@@ -441,7 +441,7 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
         message: {
           message_id: 11, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID },
           photo: [{ file_id: 'f_ss3', file_unique_id: 'u_ss3' }],
-          caption: `Ly mix như mẫu\nBankfull 450k\nAn\nSdt0986441540\n${target.dmy}\n18h\nNhận tại shop\nTag note free: One year down, forever to go.\nHappy 1st Wedding Anniversary, my love! ❤`
+          caption: `Ly mix như mẫu\nBankfull 450k\nAn\nSdt0986441540\n${target.dmy}\n18h\nNhận tại shop\nNguồn: Zalo\nTag note free: One year down, forever to go.\nHappy 1st Wedding Anniversary, my love! ❤`
         }
       }), env);
 
@@ -560,7 +560,7 @@ describe('Operational Fixes: Full Paid Bill Flow, Tag Note Free vs Card, and Con
         message: {
           message_id: 21, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID },
           photo: [{ file_id: 'f_luuy1', file_unique_id: 'u_luuy1' }],
-          caption: `Khách: Minh Anh\nSĐT: 0909123456\nMẫu: Bó hồng pastel\nTổng 500k cọc 250k\n${futureDate(2).dmy}\n15h\nShop book ship\nĐịa chỉ: 123 Nguyễn Huệ Q1\nLưu ý khách: gói giấy màu kem, chọn hoa nụ tươi\nGiao gọi trước 15 phút\nTag note free: Chúc mừng sinh nhật!`
+          caption: `Khách: Minh Anh\nSĐT: 0909123456\nMẫu: Bó hồng pastel\nTổng 500k cọc 250k\n${futureDate(2).dmy}\n15h\nShop book ship\nĐịa chỉ: 123 Nguyễn Huệ Q1\nNguồn: TikTok\nLưu ý khách: gói giấy màu kem, chọn hoa nụ tươi\nGiao gọi trước 15 phút\nTag note free: Chúc mừng sinh nhật!`
         }
       }), env);
 
