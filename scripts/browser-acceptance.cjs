@@ -45,10 +45,20 @@ async function main(){
    if(url.hostname==='img.vietqr.io')return route.fulfill({status:200,headers:{'access-control-allow-origin':'*','content-type':'image/png'},body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6dT8AAAAASUVORK5CYII=','base64')});
    return route.abort();
   });
-  const started=performance.now();await page.goto(origin);
+  const linkedId='FIXTURE-1';
+  const started=performance.now();await page.goto(origin+'/?order='+linkedId);
   await page.locator('#loginUser').fill('fixture');await page.locator('#loginPass').fill('fixture-only');await page.locator('#loginBtn').click();
   await page.waitForFunction(()=>window.S?.user&&document.querySelector('#content')?.textContent.length>30);
   const coldMs=Math.round(performance.now()-started);
+  await page.locator('#overlay .drawer').getByRole('heading',{name:'Khách giả 1',exact:true}).waitFor();
+  assert.ok(calls.some(c=>c.name==='getOrder'&&c.payload.orderId===linkedId));
+  await page.evaluate(()=>MEEOPS7.closeOverlay());
+  if(width===390&&role==='SALE'){
+   await page.reload();
+   await page.locator('#overlay .drawer').getByRole('heading',{name:'Khách giả 1',exact:true}).waitFor();
+   await page.evaluate(()=>MEEOPS7.closeOverlay());
+  }
+  await page.evaluate(()=>history.replaceState(null,'','/'));
   if(role==='ADMIN'){
    await page.locator('.mee-dv2-sales').waitFor();
    assert.equal(await page.locator('.mee-dv2-sales').isVisible(),true,'authorized Sale report visible');

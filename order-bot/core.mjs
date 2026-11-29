@@ -381,14 +381,18 @@ export function parsePaymentInfo(text, existingFlowerTotal = 0) {
   const parsedTotal = rawTotalToken ? Number(normalizeMoney(rawTotalToken)) : null;
   const validExplicitTotal = parsedTotal && Number.isFinite(parsedTotal) && parsedTotal >= 10000 ? parsedTotal : null;
 
-  // 1. Fullpaid
-  if (/\b(fullpaid|full\s*paid|thanh\s*toan\s*(?:het|du|toan\s*bo)|tt\s*het|ck\s*het)\b/.test(normText)) {
-    const mAmount = normText.match(new RegExp(`(?:fullpaid|full\\s*paid|thanh\\s*toan\\s*(?:het|du|toan\\s*bo)|tt\\s*het|ck\\s*het)\\s*[:=-]?\\s*(${MONEY_TOKEN_SOURCE})`, 'i'));
-    const amount = mAmount ? normalizeMoney(mAmount[1]) : (validExplicitTotal ? String(validExplicitTotal) : (existingFlowerTotal ? String(existingFlowerTotal) : null));
+  // Full Paid names the amount received for the order, including shipping.
+  const fullPaidPattern = /\b(?:full\s*paid|thanh\s*toan\s*(?:het|toan\s*bo|du(?!\s*tien\s*hoa))|tt\s*het|ck\s*het)\b/i;
+  if (fullPaidPattern.test(normText)) {
+    const amountMatch = normText.match(new RegExp(fullPaidPattern.source + `\\s*[:=-]?\\s*(${MONEY_TOKEN_SOURCE})`, 'i'));
+    const flowerMatch = normText.match(new RegExp(`\\b(?:tien\\s*hoa|gia\\s*hoa|hoa)\\s*[:=-]?\\s*(${MONEY_TOKEN_SOURCE})`, 'i'));
+    const shipMatch = normText.match(new RegExp(`\\b(?:(?:phi|tien|cuoc)\\s*)?ship\\s*[:=-]?\\s*(${MONEY_TOKEN_SOURCE})`, 'i'));
     return {
       paymentState: 'fullpaid',
-      flowerTotal: amount ? Number(amount) : null,
-      reportedPaidAmount: amount ? Number(amount) : null,
+      flowerTotal: flowerMatch ? Number(normalizeMoney(flowerMatch[1])) : null,
+      shipFee: shipMatch ? normalizeMoney(shipMatch[1]) : undefined,
+      fullPaidBaseAmount: amountMatch ? Number(normalizeMoney(amountMatch[1])) : null,
+      reportedPaidAmount: amountMatch ? Number(normalizeMoney(amountMatch[1])) : null,
       billRequired: true,
       text: 'Fullpaid (khách báo đã thanh toán toàn bộ đơn)'
     };
@@ -547,6 +551,11 @@ export function formatPaymentClaimNote(_fields = {}) {
   return '';
 }
 
+export function getFullPaidPartialAmount(fields) {
+  const paid = Number(fields.fullPaidBaseAmount) || 0;
+  return fields.paymentState === 'fullpaid' && paid < computeDraftTotal(fields) ? paid : 0;
+}
+
 /**
  * Map order-bot payment state to OPS canonical payment string.
  *
@@ -556,14 +565,15 @@ export function formatPaymentClaimNote(_fields = {}) {
  *   - deposit  -> 'Đã cọc <amount> đ' (verified deposit; OPS computes paid = deposit, debt = total - deposit)
  *   - bankfull -> 'Đã thanh toán đủ tiền hoa (Full)' (verified flower paid; debt = accessories + vat + ship)
  *   - fullpaid -> 'Đã thanh toán toàn bộ đơn' ONLY when `options.fullPaidRequested === true` (verified sample + bill
- *                 + confirmed shipFee if Shop book ship); otherwise fail-closed 'Chưa thanh toán'.
+ *                 + confirmed shipFee if Shop book ship); a known partial amount uses the deposit format.
  */
 export function mapPaymentToOps(paymentState, depositAmount, _flowerTotal, options = {}) {
   if (paymentState === 'fullpaid' && options?.fullPaidRequested === true) {
     return 'Đã thanh toán toàn bộ đơn';
   }
-  if (paymentState === 'deposit' && Number(depositAmount) > 0) {
-    const depStr = Number(depositAmount).toLocaleString('vi-VN');
+  const partialAmount = paymentState === 'fullpaid' ? options.fullPaidPartialAmount : depositAmount;
+  if ((paymentState === 'deposit' || paymentState === 'fullpaid') && Number(partialAmount) > 0) {
+    const depStr = Number(partialAmount).toLocaleString('vi-VN');
     return `Đã cọc ${depStr} đ`;
   }
   if (paymentState === 'bankfull') {
@@ -641,11 +651,14 @@ export function draftSummary(draft, rules = DEFAULT_OPS_ORDER_RULES) {
     lines.push(`Thanh toán: Đã thanh toán đủ tiền hoa (Full)${bfStr}`);
   } else if (pState === 'fullpaid') {
     const totalDue = computeDraftTotal(f);
-    const fpAmt = totalDue > 0 ? ` (${totalDue.toLocaleString('vi')} đ)` : '';
+    const paid = Number(f.fullPaidBaseAmount) || totalDue;
+    const balance = Math.max(0, totalDue - paid);
+    const fpAmt = paid > 0 ? ` (${paid.toLocaleString('vi')} đ)` : '';
+    const remaining = balance ? ` · còn thu: ${balance.toLocaleString('vi')} đ` : '';
     lines.push(
       billCount > 0
-        ? `Thanh toán: Full Paid${fpAmt}`
-        : `Thanh toán: Full Paid${fpAmt} — cần gửi ảnh bill`
+        ? `Thanh toán: Full Paid${fpAmt}${remaining}`
+        : `Thanh toán: Full Paid${fpAmt}${remaining} — cần gửi ảnh bill`
     );
   } else {
     lines.push(`Thanh toán: Chưa thanh toán`);
@@ -827,6 +840,17 @@ export function validateOrderAgainstRules(draft, rules = DEFAULT_OPS_ORDER_RULES
   }
 
   if (f.paymentState === 'fullpaid') {
+    if (Number(f.fullPaidBaseAmount) > 0) {
+      const ship = f.shipping === 'Shop book ship' ? Number(f.shipFee) || 0 : 0;
+      const flower = Number(f.flowerTotal) || 0;
+      const paid = Number(f.fullPaidBaseAmount);
+      if (flower > 0 && (paid < flower + ship || paid > computeDraftTotal(f))) {
+        ruleErrors.push('Số tiền Full Paid chưa khớp với tiền hoa, phí ship và phụ kiện. Vui lòng kiểm tra lại.');
+      }
+    } else if (f.fullPaidBaseAmount === undefined && Number(f.reportedPaidAmount) > 0 &&
+        computeDraftTotal(f) > Number(f.flowerTotal)) {
+      ruleErrors.push('Nháp cũ có phí ship hoặc phụ kiện. Vui lòng nhập lại số Full Paid và phần tiền hoa, phí ship để xác nhận.');
+    }
     if (effectiveRules.requireSampleForFullPaid !== false && (!draft?.sampleRefs || draft.sampleRefs.length === 0)) {
       pushMissing(`${FIELD_LABELS_VI.sampleRefs} (bắt buộc với Full Paid)`);
     }
@@ -1029,6 +1053,8 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
     if (payment) {
       fields.paymentState = payment.paymentState;
       if (payment.flowerTotal) fields.flowerTotal = String(payment.flowerTotal);
+      if (payment.shipFee !== undefined) fields.shipFee = payment.shipFee;
+      if (payment.fullPaidBaseAmount !== undefined) fields.fullPaidBaseAmount = payment.fullPaidBaseAmount;
       if (payment.depositAmount !== undefined) fields.depositAmount = payment.depositAmount;
       if (payment.reportedPaidAmount !== undefined) fields.reportedPaidAmount = payment.reportedPaidAmount;
       if (payment.isUncertain) uncertainFields.depositAmount = payment.reason;
@@ -1037,7 +1063,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
 
     // 1b. Standalone total price line (e.g. "Tổng 350k", "Giá 450k", "Tiền hoa 600k") without flower/payment keyword
     const mStandaloneTotal = normLine.match(
-      new RegExp(`^(?:tong(?:\\s*(?:tien|don|hoa))?|gia(?:\\s*hoa)?|tien\\s*hoa)\\s*[:=-]?\\s*(${MONEY_TOKEN_SOURCE})$`, 'i')
+      new RegExp(`^(?:tong(?:\\s*(?:tien|don|hoa))?|gia(?:\\s*hoa)?|(?:tien\\s*)?hoa)\\s*[:=-]?\\s*(${MONEY_TOKEN_SOURCE})$`, 'i')
     );
     if (mStandaloneTotal) {
       const normTotal = normalizeMoney(mStandaloneTotal[1]);
@@ -1101,7 +1127,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
       else if (/khach\s*tu\s*book|tu\s*book|aha|grab/.test(normLine)) fields.shipping = 'Khách tự book';
       else if (/ghe\s*lay|tai\s*shop|nhan\s*tai\s*shop|tai\s*tiem|nhan\s*tai\s*tiem|tu\s*qua\s*lay|tu\s*lay/.test(normLine)) fields.shipping = 'Ghé lấy';
     }
-    const mShipFee = normLine.match(/(?:phi\s*ship|tien\s*ship|cuoc\s*ship)\s*[:=-]?\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?\s*(?:k|tr|trieu|ngan|nghin|d)?)/i);
+    const mShipFee = normLine.match(/\b(?:(?:phi|tien|cuoc)\s*)?ship\s*[:=-]?\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?\s*(?:k|tr|trieu|ngan|nghin|d)?)/i);
     if (mShipFee) {
       const feeNorm = normalizeMoney(mShipFee[1].replace(/\s*(?:ngan|nghin)\b/gi, 'k'));
       if (/^\d+$/.test(feeNorm) && Number(feeNorm) > 0) {
@@ -1110,6 +1136,13 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
       if (!FLOWER_PATTERN.test(normLine) && !/\b(dia\s*chi|dc|duong|phuong|quan|banner|thiep)\b/.test(normLine) && !hasDate && !hasTime && !mPhone) {
         continue;
       }
+    }
+
+    const accessoryFee = normLine.match(new RegExp(`^(?:them\\s+)?(?:phi\\s+)?(charm|giay|vat)\\s*[:+=-]?\\s*(${MONEY_TOKEN_SOURCE})$`, 'i'));
+    if (accessoryFee) {
+      const feeField = { charm: 'charmFee', giay: 'paperFee', vat: 'vat' }[accessoryFee[1]];
+      fields[feeField] = normalizeMoney(accessoryFee[2]);
+      continue;
     }
 
     // 4b. Natural tag note free / customer note / banner / card extraction
@@ -1247,8 +1280,8 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
   return { fields, uncertainFields };
 }
 
-function applyFieldLine(draft, line) {
-  const cleanLine = line.replace(/^[-*•]\s*/, '').trim();
+function applyFieldLine(draft, line, referenceDate) {
+  const cleanLine = line.trim().replace(/^[-*•]\s*/, '');
   let rawKey = '';
   let rawVal = '';
   const sep = cleanLine.indexOf(':');
@@ -1269,8 +1302,16 @@ function applyFieldLine(draft, line) {
     return { warning: '⚠️ Dữ liệu vừa nhập chứa ký tự điều khiển không hợp lệ — đã chặn để bảo toàn đơn nháp.' };
   }
 
-  // Check forbidden fields (payment, status, admin)
   const normK = normalizeKey(rawKey);
+  if (['hoa', 'ship'].includes(normK) && new RegExp(`^${MONEY_TOKEN_SOURCE}$`, 'i').test(rawVal)) {
+    return { field: normK === 'hoa' ? 'flowerTotal' : 'shipFee', value: normalizeMoney(rawVal) };
+  }
+  if (/^full\s*paid$/.test(normK) || normK === 'thanh toan') {
+    const info = parsePaymentInfo(normK === 'thanh toan' ? rawVal : `Fullpaid: ${rawVal}`);
+    if (info?.paymentState === 'fullpaid') return { field: 'paymentState', value: info.paymentState, extra: info };
+  }
+
+  // Check forbidden fields (payment, status, admin)
   for (const pat of FORBIDDEN_FIELD_PATTERNS) {
     if (pat.test(normK) || pat.test(rawKey)) {
       return { warning: '⚠️ Lưu ý: Không thể đặt thanh toán hoặc trạng thái qua bot. Thanh toán luôn cố định là "Chưa thanh toán".' };
@@ -1286,7 +1327,7 @@ function applyFieldLine(draft, line) {
   let extra = null;
 
   if (field === 'flower') {
-    const mPrice = rawVal.match(/(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?\s*(?:k|tr|trieu)?|\d{5,9})/i);
+    const mPrice = rawVal.split('\n', 1)[0].match(new RegExp(`(${MONEY_TOKEN_SOURCE})`, 'i'));
     if (mPrice) {
       const norm = normalizeMoney(mPrice[1]);
       if (/^\d+$/.test(norm) && Number(norm) >= 50000) {
@@ -1321,7 +1362,7 @@ function applyFieldLine(draft, line) {
       reason = `Số tiền "${rawVal}" không hợp lệ`;
     }
   } else if (field === 'date') {
-    const smartDate = parseSmartDate(rawVal);
+    const smartDate = parseSmartDate(rawVal, referenceDate);
     value = smartDate.value;
     if (smartDate.isUncertain) {
       isUncertain = true;
@@ -1344,7 +1385,7 @@ function applyFieldLine(draft, line) {
     } else if (/^(?:co|yes|true|1)$/.test(normBool)) {
       value = true;
     } else {
-      const mWithQty = rawVal.match(/^(\d{1,2})\s*(?:cái|cai|tấm|tam)?\s*[-:,]?\s*(.+)$/i);
+      const mWithQty = rawVal.match(/^(\d{1,2})\s*(?:cái|cai|tấm|tam)?\s*[-:,]?\s*(.+)$/is);
       const itemQty = mWithQty && Number(mWithQty[1]) >= 1 && Number(mWithQty[1]) <= 99 ? Number(mWithQty[1]) : 1;
       const itemText = (mWithQty && mWithQty[2]?.trim()) ? mWithQty[2].trim() : rawVal;
       const targetTextField = field === 'card' ? 'cardText' : 'bannerText';
@@ -1362,41 +1403,96 @@ function applyFieldLine(draft, line) {
   return { field, value, isUncertain, reason, extra };
 }
 
+const MULTILINE_TEXT_FIELDS = new Set([
+  'customer', 'flower', 'address', 'note', 'tagNoteFree',
+  'card', 'cardText', 'banner', 'bannerText', 'charmText', 'paperText'
+]);
+
+function groupFieldLines(text, draft, referenceDate) {
+  const lines = [];
+  const source = text.split(/\r\n?|\n/);
+  const fieldLabel = /^\s*[-*•]?\s*([^:]+):\s*(.*)$/;
+  const isPaymentLabel = key => /^(full\s*paid|thanh toan)$/.test(key);
+  for (let i = 0; i < source.length; i += 1) {
+    const line = source[i];
+    const label = line.match(fieldLabel);
+    const key = label && normalizeKey(label[1]);
+    const field = key && resolveField(key);
+    if (!label || (!field && !isPaymentLabel(key))) {
+      lines.push(line);
+      continue;
+    }
+
+    const body = [label[2]];
+    const multiline = MULTILINE_TEXT_FIELDS.has(field);
+    let hasValue = Boolean(label[2]);
+    let quote = multiline && label[2].startsWith('“') ? '”' : multiline && label[2].startsWith('"') ? '"' : '';
+    let quoteClosed = quote && label[2].slice(1).includes(quote);
+    while (i + 1 < source.length && !quoteClosed) {
+      const next = source[i + 1];
+      const trimmed = next.trim();
+      const nextLabel = next.match(fieldLabel);
+      if (!quote) {
+        if (/^[-—–_]+$/.test(trimmed)) break;
+        const nextKey = nextLabel && normalizeKey(nextLabel[1]);
+        if (nextKey && (resolveField(nextKey) || isPaymentLabel(nextKey))) break;
+        if (applyFieldLine(draft, next, referenceDate)) break;
+
+        if (!multiline && hasValue && !/^\s+\S/.test(next)) break;
+        const flowerItem = field === 'flower' && /^[-*•]?\s*(?:\d+\s+)?bó\s+\d/i.test(trimmed);
+        const indented = /^\s+\S/.test(next);
+        if (trimmed && !flowerItem && !indented && (hasValue || field === 'flower')) {
+          const probe = extractNaturalMessage(next, draft, referenceDate);
+          const boundaryFields = [
+            'phone', 'date', 'time', 'shipping', 'shipFee', 'paymentState',
+            'card', 'banner', 'charmFee', 'paperFee', 'vat', 'note', 'tagNoteFree'
+          ];
+          if (field !== 'address') boundaryFields.push('address');
+          if (field === 'customer') boundaryFields.push('flower');
+          if (!probe.fields.flower && field !== 'address') boundaryFields.push('flowerTotal');
+          if (probe.fields.customer && /^(?:khách|tên khách)\s+/i.test(trimmed)) break;
+          const addressPart = field === 'address' && probe.fields.address;
+          const deliveryLine = /^(?:nhận|giao|lấy|giờ)\b/i.test(trimmed) || /\d{1,2}[/-]\d{1,2}/.test(trimmed);
+          if (boundaryFields.some(name => !(addressPart && name === 'shipping') &&
+              (name in probe.fields || (deliveryLine && name in probe.uncertainFields)))) break;
+        }
+      }
+      if (multiline && !hasValue && trimmed) {
+        quote = trimmed.startsWith('“') ? '”' : trimmed.startsWith('"') ? '"' : '';
+        quoteClosed = quote && trimmed.slice(1).includes(quote);
+      } else if (quote) {
+        quoteClosed = trimmed.includes(quote);
+      }
+      body.push(next);
+      i += 1;
+      hasValue ||= Boolean(trimmed);
+    }
+    const value = multiline ? body.join('\n').trim() : body.map(part => part.trim()).filter(Boolean).join(' ');
+    if (value) lines.push(`${label[1]}: ${value}`);
+  }
+  return lines;
+}
+
 function applyFields(draft, text, options = {}) {
-  const lines = text.split('\n');
+  const lines = groupFieldLines(text, draft, options.referenceDate);
   const changes = [];
   const warnings = [];
   const uncertain = { ...(draft.uncertainFields || {}) };
   const newFields = { ...(draft.fields || {}) };
   const unparsedLines = [];
 
-  // 1. First pass: Structured key: value lines (plus safe multi-line continuation for note / tagNoteFree)
-  let activeFreeTextField = null;
+  // Structured entries take precedence over fields inferred from free-form lines.
   for (const line of lines) {
-    const result = applyFieldLine(draft, line);
+    const result = applyFieldLine({ ...draft, fields: newFields }, line, options.referenceDate);
     if (!result) {
-      const trimmedLine = line.trim();
-      if (activeFreeTextField && trimmedLine) {
-        const probeCont = extractNaturalMessage(trimmedLine, { ...draft, fields: newFields }, options.referenceDate);
-        const hasOrderFields = Object.keys(probeCont.fields || {}).length > 0 || Object.keys(probeCont.uncertainFields || {}).length > 0;
-        if (!hasOrderFields && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFD]/.test(trimmedLine)) {
-          newFields[activeFreeTextField] = `${newFields[activeFreeTextField]}\n${trimmedLine}`;
-          const lastChange = [...changes].reverse().find(c => c.field === activeFreeTextField && !c.uncertain);
-          if (lastChange) lastChange.value = newFields[activeFreeTextField];
-          continue;
-        }
-      }
-      activeFreeTextField = null;
       unparsedLines.push(line);
       continue;
     }
     if (result.warning) {
-      activeFreeTextField = null;
       warnings.push(result.warning);
       continue;
     }
     const { field, value, isUncertain, reason, extra } = result;
-    activeFreeTextField = (!isUncertain && (field === 'note' || field === 'tagNoteFree')) ? field : null;
     if (isUncertain) {
       uncertain[field] = reason;
       changes.push({ field, value, uncertain: true, reason });
@@ -1413,7 +1509,12 @@ function applyFields(draft, text, options = {}) {
       if (extra) {
         if (extra.paymentState !== undefined) newFields.paymentState = extra.paymentState;
         if (extra.depositAmount !== undefined) newFields.depositAmount = extra.depositAmount;
-        if (extra.flowerTotal) newFields.flowerTotal = String(extra.flowerTotal);
+        if (extra.flowerTotal) {
+          newFields.flowerTotal = String(extra.flowerTotal);
+          if (extra.paymentState === 'fullpaid') changes.push({ field: 'flowerTotal', value: newFields.flowerTotal });
+        }
+        if (extra.shipFee !== undefined) newFields.shipFee = extra.shipFee;
+        if (extra.fullPaidBaseAmount !== undefined) newFields.fullPaidBaseAmount = extra.fullPaidBaseAmount;
         if (extra.reportedPaidAmount !== undefined) newFields.reportedPaidAmount = extra.reportedPaidAmount;
         if (extra.card !== undefined) newFields.card = extra.card;
         if (extra.cardQty !== undefined) newFields.cardQty = extra.cardQty;
@@ -1470,6 +1571,25 @@ function applyFields(draft, text, options = {}) {
   const effectiveRules = options?.rules || DEFAULT_OPS_ORDER_RULES;
   if (!newFields.sale) {
     newFields.sale = effectiveRules.saleDefault || DEFAULT_BOT_SALE;
+  }
+
+  if (!changes.some(c => c.field === 'shipping') && newFields.address && !isPendingAddress(newFields.address) &&
+      (!newFields.shipping || changes.some(c => c.field === 'address'))) {
+    const address = normalizeKey(newFields.address);
+    newFields.shipping = /\b(?:tu\s*book|tu\s*dat\s*ship)\b/.test(address) ? 'Khách tự book' : 'Shop book ship';
+    delete uncertain.shipping;
+    changes.push({ field: 'shipping', value: newFields.shipping });
+  }
+
+  if (newFields.paymentState === 'fullpaid') {
+    const flowerChanged = changes.some(c => c.field === 'flowerTotal' && !c.uncertain);
+    if (flowerChanged) newFields.fullPaidFlowerInferred = false;
+    if (Number(newFields.fullPaidBaseAmount) > 0 && (!newFields.flowerTotal || newFields.fullPaidFlowerInferred)) {
+      const ship = newFields.shipping === 'Shop book ship' ? Number(newFields.shipFee) || 0 : 0;
+      newFields.flowerTotal = String(Math.max(0, newFields.fullPaidBaseAmount - ship));
+      newFields.fullPaidFlowerInferred = true;
+      changes.push({ field: 'flowerTotal', value: newFields.flowerTotal });
+    }
   }
 
   // Re-validate payment consistency against current order total and OPS min-deposit rule after all field updates

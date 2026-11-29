@@ -17,6 +17,7 @@
 
 import {
   mapPaymentToOps,
+  getFullPaidPartialAmount,
   formatPaymentClaimNote,
   stripPaymentClaimTags,
   DEFAULT_BOT_SALE,
@@ -604,7 +605,9 @@ export async function callCreateOrder(opsUrl, opsToken, draft, sampleFiles = [],
   const hasConfirmedShipIfShop = f.shipping !== 'Shop book ship' || Number(f.shipFee) > 0;
   // STRICT INVARIANT: Full Paid ONLY activates when ALL OPS v33 evidence rules hold
   // (paymentState === 'fullpaid', >= 1 sample photo, >= 1 bill photo, and confirmed shipFee if Shop book ship).
+  const fullPaidPartialAmount = getFullPaidPartialAmount(f);
   const fullPaidRequested = f.paymentState === 'fullpaid' &&
+    !fullPaidPartialAmount &&
     sampleFiles.length > 0 &&
     rawFullPaidBills.length > 0 &&
     hasConfirmedShipIfShop;
@@ -687,7 +690,7 @@ export async function callCreateOrder(opsUrl, opsToken, draft, sampleFiles = [],
         flowerTotal: Number(f.flowerTotal) || 0,
         flower_total: Number(f.flowerTotal) || 0,
         // Owner-verified payment state: unpaid, deposit, bankfull, or fullpaid (ONLY with sample + bill + shipFee if Shop book ship)
-        payment: mapPaymentToOps(f.paymentState, f.depositAmount, f.flowerTotal, { fullPaidRequested }),
+        payment: mapPaymentToOps(f.paymentState, f.depositAmount, f.flowerTotal, { fullPaidRequested, fullPaidPartialAmount }),
         sale: String(f.sale || DEFAULT_BOT_SALE).trim(),
         card: Boolean(f.card),
         cardQty: f.card ? Math.max(1, Number(f.cardQty) || 1) : 0,

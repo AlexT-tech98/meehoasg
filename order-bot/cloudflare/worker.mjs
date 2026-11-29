@@ -31,6 +31,7 @@ import {
   classifyIncomingPhotoDraft,
   computeDraftTotal,
   mapPaymentToOps,
+  getFullPaidPartialAmount,
   stripPaymentClaimTags,
   applyFields,
   draftSummary,
@@ -136,14 +137,16 @@ export function parseCallbackData(raw) {
 /**
  * Inline button shown after a draft is submitted (or cancelled) so Owner can start a new order in 1 tap.
  */
-export function buildPostSubmitReplyMarkup(draft = null) {
+export function buildPostSubmitReplyMarkup(draft = null, opsWebUrl = null) {
   const draftId = draft?.id || '0';
   const version = draft ? getDraftVersion(draft) : 0;
-  return {
-    inline_keyboard: [
-      [{ text: 'Tạo đơn khác', callback_data: encodeCallbackData('nw', draftId, version) }]
-    ]
-  };
+  const keyboard = [[{ text: 'Tạo đơn khác', callback_data: encodeCallbackData('nw', draftId, version) }]];
+  if (opsWebUrl && draft?.opsOrderId) {
+    const url = new URL(opsWebUrl);
+    url.searchParams.set('order', draft.opsOrderId);
+    keyboard.unshift([{ text: 'Mở đơn trên OPS', url: url.href }]);
+  }
+  return { inline_keyboard: keyboard };
 }
 
 /**
@@ -346,7 +349,7 @@ export function formatDraftSummaryHtml(draft, rules = DEFAULT_OPS_ORDER_RULES) {
     }
     const labelMatch = line.match(/^(Khách|Mẫu hoa|Nhận|Địa chỉ|Tiền hoa|Thanh toán|Tag note free|Ghi chú|Thiệp \(\d+\)|Banner \(\d+\)|Phí charm|Phí giấy|VAT|Phí ship|Tổng đơn|Ảnh mẫu|Ảnh bill|Ảnh):\s*(.*)$/);
     if (labelMatch) {
-      return `<b>${html(labelMatch[1])}:</b> ${html(labelMatch[2])}`;
+      return `• <b>${html(labelMatch[1])}:</b> ${html(labelMatch[2])}`;
     }
     return html(line);
   }).join('\n');
@@ -2554,10 +2557,13 @@ async function loadCurrentOpsRules(env, { forceRefresh = false } = {}) {
 
 function expectedPaymentDetails(fields = {}, { fullPaidRequested = false } = {}) {
   const f = fields || {};
-  const expectedPayment = mapPaymentToOps(f.paymentState, f.depositAmount, f.flowerTotal, { fullPaidRequested });
+  const fullPaidPartialAmount = getFullPaidPartialAmount(f);
+  const expectedPayment = mapPaymentToOps(f.paymentState, f.depositAmount, f.flowerTotal, { fullPaidRequested, fullPaidPartialAmount });
   let expectedPaid = 0;
   if (fullPaidRequested) {
     expectedPaid = computeDraftTotal(f);
+  } else if (fullPaidPartialAmount) {
+    expectedPaid = fullPaidPartialAmount;
   } else if (f.paymentState === 'deposit' && Number(f.depositAmount) > 0) {
     expectedPaid = Number(f.depositAmount);
   } else if (f.paymentState === 'bankfull' && Number(f.flowerTotal) > 0) {
@@ -2679,8 +2685,9 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
   const isFullPaidOrder = draft.fields?.paymentState === 'fullpaid';
   const legacyBillsEnabled = isLegacyDraftBillsAllowed(env);
   const useLegacyUnverifiedFullPaid = isFullPaidOrder && isLegacyStagingBillMode && sampleFiles.length === 0;
-  const activeFullPaidBillRefs = (isFullPaidOrder && !useLegacyUnverifiedFullPaid) ? (draft.draftBillRefs || []) : [];
-  const activeLegacyBillRefs = ((!isFullPaidOrder || useLegacyUnverifiedFullPaid) && legacyBillsEnabled) ? (draft.draftBillRefs || []) : [];
+  const partialFullPaid = getFullPaidPartialAmount(draft.fields) > 0;
+  const activeFullPaidBillRefs = (isFullPaidOrder && !partialFullPaid && !useLegacyUnverifiedFullPaid) ? (draft.draftBillRefs || []) : [];
+  const activeLegacyBillRefs = (partialFullPaid || ((!isFullPaidOrder || useLegacyUnverifiedFullPaid) && legacyBillsEnabled)) ? (draft.draftBillRefs || []) : [];
   const expectedFullPaidBillCount = activeFullPaidBillRefs.length;
   const expectedBillCount = activeLegacyBillRefs.length;
 
@@ -2994,8 +3001,10 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
       }
     }
 
-    await replyTg(env, chatId, successMsg.trim(), 'HTML', {
-      replyMarkup: buildPostSubmitReplyMarkup(drafts[draft.id])
+    await replyTg(env, chatId, successMsg.trim().replace(/^<b>(?=Mã đơn|Sale|Khách|Mẫu hoa|Nhận|Tiền hoa|Thanh toán|Đã thu|Ảnh|Bill đính kèm)/gm, '• <b>'), 'HTML', {
+      replyMarkup: buildPostSubmitReplyMarkup(drafts[draft.id], runtime.environment === 'production'
+        ? 'https://ops.meehoasg.com/'
+        : new URL('/', runtime.opsUrl).href)
     });
   } else {
     // Failure or network issue: rollback confirming -> confirmed so user can retry safely.
