@@ -25,9 +25,9 @@
   "sourceRequestsBefore": 17,
   "runtimeRequestsAfter": 2,
   "sourceCssBytes": 148179,
-  "sourceJsBytes": 102927,
+  "sourceJsBytes": 118175,
   "coreCssBytes": 148590,
-  "coreJsBytes": 103373,
+  "coreJsBytes": 118621,
   "sourceMutationObservers": 0,
   "nativeMutationObserversAfter": 0
 }
