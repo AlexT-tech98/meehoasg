@@ -168,6 +168,12 @@ const FIELD_ALIASES = {
   'thanh toán khách báo': 'paymentInfo', 'thanh toan khach bao': 'paymentInfo',
   'tiền cọc': 'depositAmount', 'tien coc': 'depositAmount', cọc: 'depositAmount', coc: 'depositAmount',
   sale: 'sale',
+  'nguồn': 'orderSource', nguon: 'orderSource',
+  'nguồn đơn': 'orderSource', 'nguon don': 'orderSource',
+  'nguồn khách': 'orderSource', 'nguon khach': 'orderSource',
+  'kênh': 'orderSource', kenh: 'orderSource',
+  'kênh đặt': 'orderSource', 'kenh dat': 'orderSource',
+  ordersource: 'orderSource', 'order_source': 'orderSource',
   thiep: 'card', card: 'card',
   'nội dung thiệp': 'cardText', 'noi dung thiep': 'cardText', cardtext: 'cardText',
   'sl thiệp': 'cardQty', 'sl thiep': 'cardQty', cardqty: 'cardQty',
@@ -197,6 +203,39 @@ function resolveField(raw) {
 // ---------------------------------------------------------------------------
 
 const SHIPPING_VALUES = ['Shop book ship', 'Khách tự book', 'Ghé lấy'];
+export const ORDER_SOURCE_VALUES = ['Threads', 'TikTok', 'Page/IG', 'Zalo', 'Google Map', 'Khách ghé tiệm'];
+
+function normalizeTextAscii(raw) {
+  return String(raw || '').trim().toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/\s+/g, ' ');
+}
+
+export function normalizeOrderSource(raw, { allowShopTiemAlias = true } = {}) {
+  const r = normalizeTextAscii(raw);
+  if (!r) return '';
+  if (/^(?:threads|thread)$/.test(r) || /\bthreads\b/.test(r)) return 'Threads';
+  if (/^(?:tiktok|tik\s*tok|tt)$/.test(r) || /\btik\s*tok\b/.test(r)) return 'TikTok';
+  if (
+    /^(?:page\s*\/?\s*ig|page|ig|insta|instagram|fb|facebook|fanpage|inbox(?:\s*(?:fb|ig|page))?)$/.test(r) ||
+    /\b(page\/ig|fanpage|facebook|instagram)\b/.test(r)
+  ) {
+    return 'Page/IG';
+  }
+  if (/^(?:zalo|zl)$/.test(r) || /\bzalo\b/.test(r)) return 'Zalo';
+  if (/^(?:google\s*maps?|gg\s*maps?|gmaps?|maps?)$/.test(r) || /\b(google\s*maps?|gg\s*maps?|gmaps?)\b/.test(r)) {
+    return 'Google Map';
+  }
+  if (
+    /^(?:khach\s*ghe\s*tiem|ghe\s*tiem|khach\s*vang\s*lai|vang\s*lai|walk\s*-?\s*in)$/.test(r) ||
+    /\b(khach\s*ghe\s*tiem|ghe\s*tiem|khach\s*vang\s*lai|vang\s*lai|walk\s*-?\s*in)\b/.test(r) ||
+    (allowShopTiemAlias && /^(?:tai\s*tiem|ghe\s*shop|tai\s*shop)$/.test(r))
+  ) {
+    return 'Khách ghé tiệm';
+  }
+  return String(raw || '').trim();
+}
 
 function normalizeShipping(raw) {
   const r = raw.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
@@ -472,8 +511,9 @@ export const DEFAULT_OPS_ORDER_RULES = {
   schemaVersion: '2026-11-26.v3',
   saleDefault: DEFAULT_BOT_SALE,
   saleDefaultName: DEFAULT_BOT_SALE_NAME,
-  required: ['customer', 'flower', 'date', 'time', 'shipping', 'flowerTotal'],
+  required: ['customer', 'flower', 'date', 'time', 'shipping', 'flowerTotal', 'orderSource'],
   requireFlowerTotal: true,
+  requireOrderSource: true,
   minFlowerTotal: 1,
   minDepositRatio: 0.5,
   depositBase: 'flowerTotal',
@@ -487,6 +527,7 @@ export const DEFAULT_OPS_ORDER_RULES = {
   },
   enums: {
     shipping: ['Shop book ship', 'Khách tự book', 'Ghé lấy'],
+    orderSource: [...ORDER_SOURCE_VALUES],
     statuses: ['Chờ bó', 'Đã bó', 'Đã giao']
   },
   supportedRuleFeatures: [
@@ -497,6 +538,7 @@ export const DEFAULT_OPS_ORDER_RULES = {
     'min_deposit_ratio',
     'flower_total_required',
     'shipping_enum',
+    'order_source_enum',
     'sale_default'
   ]
 };
@@ -509,6 +551,7 @@ const FIELD_LABELS_VI = {
   date: 'ngày nhận',
   time: 'giờ nhận',
   shipping: 'hình thức ship',
+  orderSource: 'nguồn đơn',
   address: 'địa chỉ giao hàng',
   note: 'ghi chú',
   tagNoteFree: 'tag note free',
@@ -619,6 +662,7 @@ export function draftSummary(draft, rules = DEFAULT_OPS_ORDER_RULES) {
   const lines = [
     headerParts.join(' · '),
     `Khách: ${customerLine}`,
+    `Nguồn: ${f.orderSource || '— (bắt buộc)'}`,
     `Mẫu hoa: ${f.flower || '—'}`,
     `Nhận: ${deliveryParts.join(' · ')}`,
   ];
@@ -775,9 +819,12 @@ export function validateOrderAgainstRules(draft, rules = DEFAULT_OPS_ORDER_RULES
     }
   }
 
-  // Fallback safeguard: flowerTotal is strictly mandatory (never defaults to 0)
+  // Fallback safeguard: flowerTotal and orderSource are strictly mandatory
   if (effectiveRules.requireFlowerTotal !== false && !hasFieldValue('flowerTotal')) {
     pushMissing(FIELD_LABELS_VI.flowerTotal);
+  }
+  if (effectiveRules.requireOrderSource !== false && !hasFieldValue('orderSource')) {
+    pushMissing(FIELD_LABELS_VI.orderSource);
   }
 
   for (const cond of effectiveRules.conditionalRequired || []) {
@@ -812,6 +859,12 @@ export function validateOrderAgainstRules(draft, rules = DEFAULT_OPS_ORDER_RULES
   const allowedShipping = effectiveRules.enums?.shipping;
   if (f.shipping && Array.isArray(allowedShipping) && allowedShipping.length && !allowedShipping.includes(f.shipping)) {
     ruleErrors.push(`Hình thức ship "${f.shipping}" chưa khớp danh sách OPS (${allowedShipping.join(', ')}).`);
+  }
+  const allowedSources = (Array.isArray(effectiveRules.enums?.orderSource) && effectiveRules.enums.orderSource.length)
+    ? effectiveRules.enums.orderSource
+    : ORDER_SOURCE_VALUES;
+  if (f.orderSource && !allowedSources.includes(f.orderSource)) {
+    ruleErrors.push(`Nguồn đơn "${f.orderSource}" chưa khớp danh sách OPS (${allowedSources.join(', ')}).`);
   }
 
   // Deposit rules (minimum 50% calculated strictly on flowerTotal, excluding accessories & ship; exact 50% passes)
@@ -1122,6 +1175,24 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
     }
 
     // 4. Explicit shipping detection & explicit shipping fee detection (NEVER guess shipFee when unstated)
+    // Also detect explicit/standalone Order Source ("Nguồn: Zalo", "TikTok", "Page/IG", "Google Map", "Khách ghé tiệm", ...)
+    // without confusing "Ghé lấy" / "Nhận tại shop" (shipping) with "Khách ghé tiệm" (orderSource).
+    const mPrefixedOrderSource = cleanLine.match(/^(?:nguồn(?:\s*(?:đơn|khách))?|kênh(?:\s*đặt)?)\s*[:=-]?\s*(.+)$/i);
+    if (mPrefixedOrderSource && mPrefixedOrderSource[1]?.trim()) {
+      const normalizedSrc = normalizeOrderSource(mPrefixedOrderSource[1], { allowShopTiemAlias: true });
+      if (ORDER_SOURCE_VALUES.includes(normalizedSrc)) {
+        fields.orderSource = normalizedSrc;
+        continue;
+      }
+      uncertainFields.orderSource = `Nguồn đơn "${mPrefixedOrderSource[1].trim()}" chưa khớp danh sách OPS (${ORDER_SOURCE_VALUES.join(', ')})`;
+      continue;
+    }
+    const standaloneOrderSource = normalizeOrderSource(cleanLine, { allowShopTiemAlias: false });
+    if (ORDER_SOURCE_VALUES.includes(standaloneOrderSource) && /^(?:threads|thread|tiktok|tik\s*tok|tt|page\s*\/?\s*ig|page|ig|insta|instagram|fb|facebook|fanpage|zalo|zl|google\s*maps?|gg\s*maps?|gmaps?|khach\s*ghe\s*tiem|ghe\s*tiem|khach\s*vang\s*lai|vang\s*lai|walk\s*-?\s*in)$/i.test(normLine)) {
+      fields.orderSource = standaloneOrderSource;
+      continue;
+    }
+
     if (/\b(shop\s*book|shop\s*ship|shop\s*giao|giao\s*tan\s*noi|khach\s*tu\s*book|tu\s*book|aha|grab|ghe\s*lay|tai\s*shop|nhan\s*tai\s*shop|tai\s*tiem|nhan\s*tai\s*tiem|tu\s*qua\s*lay|tu\s*lay)\b/i.test(normLine)) {
       if (/shop\s*book|shop\s*ship|shop\s*giao|giao\s*tan\s*noi/.test(normLine)) fields.shipping = 'Shop book ship';
       else if (/khach\s*tu\s*book|tu\s*book|aha|grab/.test(normLine)) fields.shipping = 'Khách tự book';
@@ -1256,6 +1327,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
     // 7. Name detection: a shipping method or flower description is never a customer name.
     const NON_NAME_PHRASE = /\b(anh\s*mau|hinh\s*mau|mau\s*tham\s*khao|tham\s*khao|goc\s*chup|goc\s*khac|them\s*anh|them\s*hinh|bo\s*sung|gui\s*them|hinh\s*khac|anh\s*khac|xem\s*them|cam\s*on|ok|oke|vang|xong)\b/i;
     const isShippingPhrase = /\b(shop\s*(?:book|ship|giao)|khach\s*tu\s*book|tu\s*book|ghe\s*lay|tai\s*shop|nhan\s*tai\s*shop|tai\s*tiem|nhan\s*tai\s*tiem|tu\s*lay|grab|aha)\b/i.test(normLine);
+    const isOrderSourcePhrase = /^(?:threads|thread|tiktok|tik\s*tok|tt|page\s*\/?\s*ig|page|ig|insta|instagram|fb|facebook|fanpage|zalo|zl|google\s*maps?|gg\s*maps?|gmaps?|khach\s*ghe\s*tiem|ghe\s*tiem|khach\s*vang\s*lai|vang\s*lai|walk\s*-?\s*in)$/i.test(normLine);
     const hasHonorific = /^(?:chị|anh|em|cô|bác|khách|bạn)\s+/i.test(cleanLine);
     const startsCapitalized = /^[A-ZÀ-Ỹ]/.test(cleanLine);
     if (
@@ -1265,6 +1337,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
       !NON_NAME_PHRASE.test(normLine) &&
       !FLOWER_PATTERN.test(normLine) &&
       !isShippingPhrase &&
+      !isOrderSourcePhrase &&
       !fields.customer
     ) {
       const stripped = hasHonorific
@@ -1339,6 +1412,12 @@ function applyFieldLine(draft, line, referenceDate) {
     if (!SHIPPING_VALUES.includes(value)) {
       isUncertain = true;
       reason = `Hình thức giao "${rawVal}" chưa rõ (chọn: Shop book ship, Khách tự book, Ghé lấy)`;
+    }
+  } else if (field === 'orderSource') {
+    value = normalizeOrderSource(rawVal, { allowShopTiemAlias: true });
+    if (!ORDER_SOURCE_VALUES.includes(value)) {
+      isUncertain = true;
+      reason = `Nguồn đơn "${rawVal}" chưa khớp danh sách OPS (${ORDER_SOURCE_VALUES.join(', ')})`;
     }
   } else if (field === 'paymentInfo') {
     const currentTotal = Number(draft.fields?.flowerTotal || 0);
@@ -1444,7 +1523,7 @@ function groupFieldLines(text, draft, referenceDate) {
         if (trimmed && !flowerItem && !indented && (hasValue || field === 'flower')) {
           const probe = extractNaturalMessage(next, draft, referenceDate);
           const boundaryFields = [
-            'phone', 'date', 'time', 'shipping', 'shipFee', 'paymentState',
+            'phone', 'date', 'time', 'shipping', 'orderSource', 'shipFee', 'paymentState',
             'card', 'banner', 'charmFee', 'paperFee', 'vat', 'note', 'tagNoteFree'
           ];
           if (field !== 'address') boundaryFields.push('address');
@@ -1863,7 +1942,7 @@ export function classifyIncomingPhotoDraft(drafts, caption, isBill = false, opti
 
   const ORDER_CONCEPT_KEYS = [
     'customer', 'phone', 'flower', 'flowerTotal', 'date', 'time',
-    'shipping', 'address', 'note', 'tagNoteFree', 'paymentState', 'cardText', 'bannerText'
+    'shipping', 'orderSource', 'address', 'note', 'tagNoteFree', 'paymentState', 'cardText', 'bannerText'
   ];
   const hasVal = (obj, k) => obj[k] !== undefined && obj[k] !== null && String(obj[k]).trim() !== '';
   const incomingConcepts = ORDER_CONCEPT_KEYS.filter(k => hasVal(incoming, k));

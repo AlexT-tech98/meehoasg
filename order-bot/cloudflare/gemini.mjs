@@ -25,6 +25,7 @@ Quy tắc trích xuất:
 13. cardQty: Số lượng thiệp trả phí (số nguyên từ 1-99, CHỈ trả khi có đề cập mua/lấy thiệp trả phí; mặc định null nếu không có).
 14. bannerQty: Số lượng banner (số nguyên từ 1-99, CHỈ trả khi có đề cập banner; mặc định null nếu không có banner).
 15. shipFee: Phí ship theo VNĐ (số nguyên > 0, ví dụ 45k -> 45000) CHỈ KHI tin nhắn/ghi chú nêu rõ phí ship/tiền ship; nếu không nêu rõ phí ship thì BẮT BUỘC để null, tuyệt đối không tự đoán.
+16. orderSource: Nguồn đơn hàng. CHỈ được chọn 1 trong 6 giá trị chính xác: "Threads", "TikTok", "Page/IG", "Zalo", "Google Map", "Khách ghé tiệm" (Facebook/FB/IG/Fanpage -> "Page/IG", GG Map/Maps -> "Google Map", Vãng lai/Ghé tiệm -> "Khách ghé tiệm"). Nếu không nêu rõ nguồn đơn thì BẮT BUỘC để null, KHÔNG tự đoán ("Ghé lấy" là hình thức giao nhận, không phải nguồn đơn).
 
 QUY TẮC BẢO MẬT & CHÍNH XÁC:
 - TUYỆT ĐỐI KHÔNG tự bịa hoặc suy đoán bất kỳ trường quan trọng nào (tên khách, SĐT, ngày, giờ, địa chỉ, hình thức ship, giá tiền, phí ship). Trường nào không có trong tin nhắn thì để null.
@@ -51,7 +52,8 @@ export const ALLOWED_AI_FIELDS = new Set([
   'bannerText',
   'cardQty',
   'bannerQty',
-  'shipFee'
+  'shipFee',
+  'orderSource'
 ]);
 
 const PLACEHOLDER_VALUES = new Set([
@@ -187,7 +189,8 @@ export const ORDER_EXTRACTION_RESPONSE_SCHEMA = {
     bannerText: { type: 'STRING', nullable: true },
     cardQty: { type: 'INTEGER', nullable: true },
     bannerQty: { type: 'INTEGER', nullable: true },
-    shipFee: { type: 'INTEGER', nullable: true }
+    shipFee: { type: 'INTEGER', nullable: true },
+    orderSource: { type: 'STRING', nullable: true }
   }
 };
 

@@ -160,7 +160,7 @@ test('Kịch bản 1: Đơn Chưa thanh toán không kèm bill: tạo đơn thà
       message_id: 2,
       from: { id: 5252724920 },
       chat: { id: 5252724920, type: 'private' },
-      text: `khách: Anh Khang\nhoa: Bó hoa hướng dương 500k\nngày: ${FUTURE_DMY}\ngiờ: 10:00\nship: Ghé lấy`
+      text: `khách: Anh Khang\nhoa: Bó hoa hướng dương 500k\nngày: ${FUTURE_DMY}\ngiờ: 10:00\nship: Ghé lấy\nnguồn: Zalo`
     }
   }), env);
 
@@ -240,7 +240,7 @@ test('Kịch bản 2: Đơn Đã cọc có số tiền cọc, không kèm bill: 
       message_id: 2,
       from: { id: 5252724920 },
       chat: { id: 5252724920, type: 'private' },
-      text: `khách: Chị Hà\nhoa: Bó hoa hồng 600k\nngày: ${FUTURE_DMY}\ngiờ: 15h\nship: Ghé lấy\nKhách đã cọc 300k`
+      text: `khách: Chị Hà\nhoa: Bó hoa hồng 600k\nngày: ${FUTURE_DMY}\ngiờ: 15h\nship: Ghé lấy\nnguồn: Zalo\nKhách đã cọc 300k`
     }
   }), env);
 
@@ -323,7 +323,7 @@ test('Kịch bản 3: Đơn Bankfull không kèm bill: tạo đơn thành công,
       message_id: 2,
       from: { id: 5252724920 },
       chat: { id: 5252724920, type: 'private' },
-      text: `khách: Anh Tuấn\nhoa: Giỏ hoa khai trương 1.2tr\nngày: ${FUTURE_DMY}\ngiờ: 8h30\nship: Shop book ship\nđịa chỉ: 12 Pasteur Q1\nKhách đã bankfull tiền hoa`
+      text: `khách: Anh Tuấn\nhoa: Giỏ hoa khai trương 1.2tr\nngày: ${FUTURE_DMY}\ngiờ: 8h30\nship: Shop book ship\nnguồn: TikTok\nđịa chỉ: 12 Pasteur Q1\nKhách đã bankfull tiền hoa`
     }
   }), env);
 
@@ -403,7 +403,7 @@ test('Kịch bản 4: Đơn Fullpaid CÓ bill: tạo đơn thành công, liên k
       message_id: 2,
       from: { id: 5252724920 },
       chat: { id: 5252724920, type: 'private' },
-      text: `khách: Chị Mai\nhoa: Bó hoa tulip 750k\nngày: ${FUTURE_DMY}\ngiờ: 16h\nship: Ghé lấy\nKhách đã thanh toán đủ`
+      text: `khách: Chị Mai\nhoa: Bó hoa tulip 750k\nngày: ${FUTURE_DMY}\ngiờ: 16h\nship: Ghé lấy\nnguồn: Page/IG\nKhách đã thanh toán đủ`
     }
   }), env);
 
@@ -883,7 +883,7 @@ test('Kịch bản 14: Lỗi tải ảnh từ Telegram: báo lỗi cụ thể, r
       message_id: 2,
       from: { id: 5252724920 },
       chat: { id: 5252724920, type: 'private' },
-      text: `khách: Anh Bình\nhoa: Bó hoa 500k\nngày: ${FUTURE_DMY}\ngiờ: 10h\nship: Ghé lấy`
+      text: `khách: Anh Bình\nhoa: Bó hoa 500k\nngày: ${FUTURE_DMY}\ngiờ: 10h\nship: Ghé lấy\nnguồn: Zalo`
     }
   }), env);
 
@@ -961,7 +961,7 @@ test('Kịch bản 15: Lỗi OPS từ chối tạo đơn: bot thông báo lỗi 
       message_id: 2,
       from: { id: 5252724920 },
       chat: { id: 5252724920, type: 'private' },
-      text: `khách: Anh Cường\nhoa: Bó hoa 500k\nngày: ${FUTURE_DMY}\ngiờ: 10h\nship: Ghé lấy`
+      text: `khách: Anh Cường\nhoa: Bó hoa 500k\nngày: ${FUTURE_DMY}\ngiờ: 10h\nship: Ghé lấy\nnguồn: Zalo`
     }
   }), env);
 
@@ -1019,7 +1019,7 @@ test('Kịch bản 16: Lỗi mạng hoặc timeout khi gọi OPS: giữ nguyên 
       message_id: 2,
       from: { id: 5252724920 },
       chat: { id: 5252724920, type: 'private' },
-      text: `khách: Chị Dung\nhoa: Bó hoa 500k\nngày: ${FUTURE_DMY}\ngiờ: 10h\nship: Ghé lấy`
+      text: `khách: Chị Dung\nhoa: Bó hoa 500k\nngày: ${FUTURE_DMY}\ngiờ: 10h\nship: Ghé lấy\nnguồn: Zalo`
     }
   }), env);
 
@@ -1080,7 +1080,7 @@ test('Kịch bản 17: Retry /confirm khi đơn đã submitted: không gọi API
       message_id: 2,
       from: { id: 5252724920 },
       chat: { id: 5252724920, type: 'private' },
-      text: `khách: Chị Giang\nhoa: Bó hoa 500k\nngày: ${FUTURE_DMY}\ngiờ: 10h\nship: Ghé lấy`
+      text: `khách: Chị Giang\nhoa: Bó hoa 500k\nngày: ${FUTURE_DMY}\ngiờ: 10h\nship: Ghé lấy\nnguồn: Zalo`
     }
   }), env);
 
@@ -1355,8 +1355,8 @@ Ngày 22/11 - 21h
   assert.ok(summary1.includes('Địa chỉ báo sau'));
   assert.ok(!summary1.includes('Bắt buộc với đơn Fullpaid'), 'Bankfull không bắt buộc có bill');
 
-  // 3. Tin nhắn tiếp theo: gửi bổ sung hình thức ship và SĐT mà không làm mất thông tin cũ và không tạo đơn mới
-  const subsequentText = 'Ghé lấy, SĐT: 0908112233';
+  // 3. Tin nhắn tiếp theo: gửi bổ sung hình thức ship, nguồn đơn và SĐT mà không làm mất thông tin cũ và không tạo đơn mới
+  const subsequentText = 'Ghé lấy, SĐT: 0908112233\nNguồn: Zalo';
   const r2 = applyFields(drafts[draftId], subsequentText);
   drafts[draftId] = r2.draft;
 
@@ -1498,6 +1498,7 @@ Hoa: Bó hoa hướng dương 500k
 Ngày: ${FUTURE_DMY}
 Giờ: 14h
 Ship: Shop book ship
+Nguồn: Zalo
 Địa chỉ bsung sau`;
 
   const rApplied1 = applyFields(drafts[d1], msgShopShip);
@@ -1546,6 +1547,7 @@ Hoa: Bó hoa cẩm tú cầu 600k
 Ngày: ${FUTURE_DMY}
 Giờ: 16h
 Ship: Ghé lấy
+Nguồn: Zalo
 Địa chỉ bsung sau`;
 
   const rApplied2 = applyFields(draftsPickup[d2], msgPickup);

@@ -104,6 +104,7 @@ test('Contract 1: Cloudflare Bot payload is accepted by canonical OPS normalizat
         flower: 'Bó hồng',
         flowerTotal: 650000,
         shipping: 'Ghé lấy',
+        orderSource: 'Zalo',
         card: true,
         cardQty: 2,
         cardText: 'Chúc mừng',
@@ -442,7 +443,7 @@ test('Contract 5: Multiple ~4.5MB images keep D1 JSON tiny, survive Telegram exp
       message: {
         chat: { id: 5252724920, type: 'private' },
         from: { id: 5252724920 },
-        text: 'Tên: Anh Khoa\nHoa: Kệ hoa lan 2tr\nNgày: 2026-12-12\nGiờ: 10:00\nShip: Ghé lấy'
+        text: 'Tên: Anh Khoa\nHoa: Kệ hoa lan 2tr\nNgày: 2026-12-12\nGiờ: 10:00\nShip: Ghé lấy\nNguồn: Zalo'
       }
     }),
     env
@@ -556,7 +557,7 @@ test('Contract 6: Missing or unreadable R2 object during /confirm aborts BEFORE 
       message: {
         chat: { id: 5252724920, type: 'private' },
         from: { id: 5252724920 },
-        text: 'Tên: Chị Vy\nHoa: Bó cúc 400k\nNgày: 2026-12-12\nGiờ: 10:00\nShip: Ghé lấy'
+        text: 'Tên: Chị Vy\nHoa: Bó cúc 400k\nNgày: 2026-12-12\nGiờ: 10:00\nShip: Ghé lấy\nNguồn: Zalo'
       }
     }),
     env
@@ -757,7 +758,7 @@ test('Contract 8: HTML characters in customer/flower/order fields are escaped in
       message: {
         chat: { id: 5252724920, type: 'private' },
         from: { id: 5252724920 },
-        text: 'Tên: Anh A & B <VIP>\nHoa: Bó <3 & Hồng\nGiá: 500k\nNgày: 2026-12-12\nGiờ: 10:00\nShip: Ghé lấy'
+        text: 'Tên: Anh A & B <VIP>\nHoa: Bó <3 & Hồng\nGiá: 500k\nNgày: 2026-12-12\nGiờ: 10:00\nShip: Ghé lấy\nNguồn: Zalo'
       }
     }),
     env
@@ -1036,7 +1037,7 @@ note: “Chúc mừng ngày nhận bằng thật rạng rỡ!”`;
         message_id: 12,
         chat: { id: 5252724920, type: 'private' },
         from: { id: 5252724920 },
-        text: 'mẫu hoa: Bó hướng dương tốt nghiệp'
+        text: 'mẫu hoa: Bó hướng dương tốt nghiệp\nnguồn: Zalo'
       }
     }),
     env
@@ -1424,14 +1425,14 @@ test('Contract 14: End-to-end Bot -> Real OPS Runtime records unpaid, partial de
   await sendMsg(14001, { text: '/new' });
   await sendMsg(14002, {
     photo: [{ file_id: 'p_a1', file_unique_id: 'u_a1' }],
-    caption: 'khách: Khách An\nhoa: Bó hồng 500k\nngày: 2026-12-20\ngiờ: 10h\nship: Ghé lấy\nchưa thanh toán'
+    caption: 'khách: Khách An\nhoa: Bó hồng 500k\nngày: 2026-12-20\ngiờ: 10h\nship: Ghé lấy\nnguồn: Zalo\nchưa thanh toán'
   });
   await sendMsg(14003, { text: '/confirm' });
 
   // Order B: Deposit 200k on 350k flowerTotal (exact staging scenario)
   await sendMsg(14004, {
     photo: [{ file_id: 'p_b1', file_unique_id: 'u_b1' }],
-    caption: 'Tổng 350k cọc 200k\nNhư + 0394200327\n20/12/2026 & 13h30\nhoa: Bó hướng dương\nship: Ghé lấy'
+    caption: 'Tổng 350k cọc 200k\nNhư + 0394200327\n20/12/2026 & 13h30\nhoa: Bó hướng dương\nship: Ghé lấy\nnguồn: Page/IG'
   });
   await sendMsg(14005, { text: '/confirm' });
   const replyOrderB = sentMessages[sentMessages.length - 1].text;
@@ -1442,7 +1443,7 @@ test('Contract 14: End-to-end Bot -> Real OPS Runtime records unpaid, partial de
   // Order C: Deposit == Total (350k/350k)
   await sendMsg(14006, {
     photo: [{ file_id: 'p_c1', file_unique_id: 'u_c1' }],
-    caption: 'Tổng 350k cọc 350k\nNgọc + 0909111222\n20/12/2026 & 16h\nhoa: Bó tulip\nship: Ghé lấy'
+    caption: 'Tổng 350k cọc 350k\nNgọc + 0909111222\n20/12/2026 & 16h\nhoa: Bó tulip\nship: Ghé lấy\nnguồn: TikTok'
   });
   await sendMsg(14007, { text: '/confirm' });
 
@@ -1543,7 +1544,7 @@ test('Contract 15: Over-deposit (> total) is blocked until corrected; editing mo
   // 1. Over-deposit (500k on 350k total) flags uncertainFields and blocks /confirm
   await sendMsg(15001, {
     photo: [{ file_id: 'p_over', file_unique_id: 'u_over' }],
-    caption: 'Tổng 350k cọc 500k\nKhách Test Over\n20/12/2026 & 14h\nhoa: Bó baby\nship: Ghé lấy'
+    caption: 'Tổng 350k cọc 500k\nKhách Test Over\n20/12/2026 & 14h\nhoa: Bó baby\nship: Ghé lấy\nnguồn: Zalo'
   });
   let drafts = await loadDrafts(db, 5252724920);
   let draft = drafts[drafts.__active];
@@ -1647,7 +1648,7 @@ test('Contract 16: Step-2 failure & double-deposit lock: no duplicate order on r
 
   await sendMsg(16001, {
     photo: [{ file_id: 'p_step', file_unique_id: 'u_step' }],
-    caption: 'Tổng 350k cọc 200k\nChị Retry\n20/12/2026 & 11h\nhoa: Bó hồng\nship: Ghé lấy\nnote: Chúc mừng [Khách báo: Đã cọc 200.000 đ]'
+    caption: 'Tổng 350k cọc 200k\nChị Retry\n20/12/2026 & 11h\nhoa: Bó hồng\nship: Ghé lấy\nnguồn: Zalo\nnote: Chúc mừng [Khách báo: Đã cọc 200.000 đ]'
   });
   await sendMsg(16002, { text: '/confirm' });
 
@@ -1730,6 +1731,7 @@ test('Contract 17: Crash/stuck-confirming recovery & Full Paid deferral: never a
         date: '2026-12-21',
         time: '15:00',
         shipping: 'Ghé lấy',
+        orderSource: 'Zalo',
         paymentState: 'deposit',
         depositAmount: 200000
       },
@@ -2059,7 +2061,7 @@ test('Contract 19: Default sale is C Mụi (cmui), shown in summary, and persist
   await sendMsg(19001, { text: '/new' });
   await sendMsg(19002, {
     photo: [{ file_id: 'p_cmui', file_unique_id: 'u_cmui' }],
-    caption: 'Khách Sale Test\nhoa: Bó hồng 500k\nngày: 2026-12-25\ngiờ: 10h\nship: Ghé lấy'
+    caption: 'Khách Sale Test\nhoa: Bó hồng 500k\nngày: 2026-12-25\ngiờ: 10h\nship: Ghé lấy\nnguồn: Zalo'
   });
   const summaryMsg = sentMessages[sentMessages.length - 1].text;
   assert.ok(summaryMsg.includes('C Mụi (cmui)'), 'Summary after photo+caption must show default sale C Mụi');
@@ -2116,7 +2118,7 @@ test('Contract 20: Mandatory flowerTotal (no 0đ auto-fill) and >=50% deposit th
   // 1. Missing flowerTotal -> blocked at /confirm (must ask for flower price, never auto-fill 0 đ)
   await sendMsg(20001, {
     photo: [{ file_id: 'p_noprice', file_unique_id: 'u_noprice' }],
-    caption: 'Khách Thiếu Giá\nhoa: Bó hướng dương\nngày: 2026-12-26\ngiờ: 11h\nship: Ghé lấy'
+    caption: 'Khách Thiếu Giá\nhoa: Bó hướng dương\nngày: 2026-12-26\ngiờ: 11h\nship: Ghé lấy\nnguồn: Zalo'
   });
   await sendMsg(20002, { text: '/confirm' });
   assert.ok(sentMessages[sentMessages.length - 1].text.includes('tiền hoa'), 'Must ask for flowerTotal');
@@ -2228,7 +2230,7 @@ test('Contract 21: Bot dynamically enforces OPS shared getOrderRules on rule cha
   // 1. Caption normally valid WITHOUT phone -> OPS switched getOrderRules to require phone -> /confirm blocks & asks for SĐT dynamically!
   await sendMsg(21001, {
     photo: [{ file_id: 'p_dyn', file_unique_id: 'u_dyn' }],
-    caption: 'Khách Dynamic Rule\nhoa: Bó cúc 450k\nngày: 2026-12-27\ngiờ: 09h\nship: Ghé lấy'
+    caption: 'Khách Dynamic Rule\nhoa: Bó cúc 450k\nngày: 2026-12-27\ngiờ: 09h\nship: Ghé lấy\nnguồn: Zalo'
   });
   await sendMsg(21002, { text: '/confirm' });
 
@@ -2352,6 +2354,7 @@ test('Contract 22: /confirm blocks before createOrder when OPS caller cannot ass
         date: '2026-12-01',
         time: '10:00',
         shipping: 'Ghé lấy',
+        orderSource: 'Zalo',
         flowerTotal: 300000,
         sale: 'cmui',
         paymentState: 'unpaid'
@@ -2435,7 +2438,8 @@ test('Contract 24: Gemini 4 Hydrogen omits deprecated temperature, uses response
   assert.ok(hBody.generationConfig.responseSchema?.properties?.bannerQty);
   assert.ok(hBody.generationConfig.responseSchema?.properties?.shipFee);
   assert.ok(hBody.generationConfig.responseSchema?.properties?.tagNoteFree);
-  assert.equal(Object.keys(hBody.generationConfig.responseSchema.properties).length, 15);
+  assert.ok(hBody.generationConfig.responseSchema?.properties?.orderSource);
+  assert.equal(Object.keys(hBody.generationConfig.responseSchema.properties).length, 16);
 
   const fBody = buildGeminiRequestBody('test text', 'gemini-2.5-flash');
   assert.equal(fBody.generationConfig.temperature, 0.1);
@@ -2454,6 +2458,7 @@ test('Contract 24: Gemini 4 Hydrogen omits deprecated temperature, uses response
     date: '29/12',
     time: '16:00',
     shipping: 'Shop book ship',
+    orderSource: 'Zalo',
     address: '88 Võ Văn Tần, Quận 3',
     flowerTotal: 650000,
     note: null,
@@ -2669,6 +2674,7 @@ test('Contract 25: Gemini retry + Retry-After + budget guard, SSE interruption/m
     flower: 'Kệ chúc mừng tông vàng',
     flowerTotal: 650000,
     shipping: 'Shop book ship',
+    orderSource: 'Zalo',
     address: '88 Võ Văn Tần, Quận 3',
     date: '29/12',
     time: '16:00',
@@ -2902,7 +2908,7 @@ test('Contract 25: Gemini retry + Retry-After + budget guard, SSE interruption/m
       'd842955a-b256-4d24-966b-b66a00b0dca9': {
         id: 'd842955a-b256-4d24-966b-b66a00b0dca9',
         status: 'pending',
-        fields: { sale: 'cmui', date: '2026-12-29', time: '16:00' },
+        fields: { sale: 'cmui', date: '2026-12-29', time: '16:00', orderSource: 'Zalo' },
         sampleRefs: [{ fileId: 'f1', r2_key: 'order-images/sample-d842955a-b256-4d24-966b-b66a00b0dca9-x.jpg', caption }],
         draftBillRefs: []
       },
@@ -3190,7 +3196,7 @@ test('Contract 27: Bot-to-OPS sync for bannerQty*35k + cardQty*10k, explicit-onl
     // 1. Order with 2 banners + 3 cards + Shop book ship WITHOUT address & WITHOUT shipFee -> reminder only, allows /confirm!
     await sendMsg(99901, {
       photo: [{ file_id: 'p_rule_1', file_unique_id: 'u_rule_1' }],
-      caption: 'Khách: Thảo Nguyên\nhoa: Kệ chúc mừng 500k\nngày: 2026-12-29\ngiờ: 15:00\nship: Shop book ship\n2 banner: Khai trương hồng phát\n3 thiệp: Chúc mừng phát tài\ncọc: 250k'
+      caption: 'Khách: Thảo Nguyên\nhoa: Kệ chúc mừng 500k\nngày: 2026-12-29\ngiờ: 15:00\nship: Shop book ship\nnguồn: Zalo\n2 banner: Khai trương hồng phát\n3 thiệp: Chúc mừng phát tài\ncọc: 250k'
     });
     const summaryReply = sentMessages[sentMessages.length - 1].text;
     assert.ok(summaryReply.includes('Nhắc bổ sung: địa chỉ giao hàng (Shop book ship)'));
@@ -3227,7 +3233,7 @@ test('Contract 27: Bot-to-OPS sync for bannerQty*35k + cardQty*10k, explicit-onl
     await sendMsg(99904, { text: '/new' });
     await sendMsg(99905, {
       photo: [{ file_id: 'p_rule_2', file_unique_id: 'u_rule_2' }],
-      caption: 'Khách: Minh Quân\nhoa: Bó hồng 400k\nngày: 2026-12-29\ngiờ: 16:00\nship: Shop book ship\nđịa chỉ: 88 Võ Văn Tần, Q3\nphí ship 45k\n1 banner: Happy Birthday\ncọc: 200k'
+      caption: 'Khách: Minh Quân\nhoa: Bó hồng 400k\nngày: 2026-12-29\ngiờ: 16:00\nship: Shop book ship\nnguồn: Page/IG\nđịa chỉ: 88 Võ Văn Tần, Q3\nphí ship 45k\n1 banner: Happy Birthday\ncọc: 200k'
     });
     await sendMsg(99906, { text: '/confirm' });
     const drafts2 = await loadDrafts(db, 5252724920);
@@ -3343,7 +3349,7 @@ test('Contract 28: Corrupted AI address with ASCII control chars is retried, str
 
     await sendMsg(99951, {
       photo: [{ file_id: 'p_nhu', file_unique_id: 'u_nhu' }],
-      caption: 'Như + 0394200327\nmẫu: Bó hồng pastel\nTổng 350k\n28/12 & 13h30'
+      caption: 'Như + 0394200327\nmẫu: Bó hồng pastel\nTổng 350k\n28/12 & 13h30\nnguồn: Zalo'
     });
     await sendMsg(99952, {
       text: 'Ly nhuộm xanh navy, Shop book ship 102/34c Phan Huy Ích, P. Tân Sơn'

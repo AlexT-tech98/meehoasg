@@ -323,6 +323,7 @@ describe('Production Readiness 1: Core Bot V1 Flow on Live-Equivalent PostgreSQL
                   date: '29/12',
                   time: '16:00',
                   shipping: 'Shop book ship',
+                  orderSource: 'Zalo',
                   banner: true,
                   bannerQty: 2,
                   bannerText: 'Khai trương hồng phát'
@@ -359,7 +360,7 @@ describe('Production Readiness 1: Core Bot V1 Flow on Live-Equivalent PostgreSQL
           chat: { id: 5252724920, type: 'private' },
           from: { id: 5252724920 },
           photo: [{ file_id: 'sample_f1', file_unique_id: 'sample_u1' }],
-          caption: 'Chị Lan Anh SĐT 0909.888.123 đặt kệ chúc mừng tông vàng 500k, đã cọc 250k, chiều 29/12 lúc 16h Shop book ship, kèm 2 banner: Khai trương hồng phát'
+          caption: 'Chị Lan Anh SĐT 0909.888.123 đặt kệ chúc mừng tông vàng 500k, đã cọc 250k, chiều 29/12 lúc 16h Shop book ship, nguồn Zalo, kèm 2 banner: Khai trương hồng phát'
         }
       }), env);
 
@@ -561,6 +562,7 @@ describe('Production Readiness 2: Approved New-Order Bill Policy Regression (No 
       date: '2026-12-29',
       time: '16:00',
       shipping: 'Ghé lấy',
+      orderSource: 'Zalo',
       flowerTotal: '500000',
       sale: 'cmui'
     };
@@ -623,7 +625,7 @@ describe('Production Readiness 3: Supabase Gateway Auth vs OPS App Session & Rol
         requestId: 'req-role-cmui',
         fields: {
           customer: 'Lan Anh', phone: '0909888123', date: '2026-12-29', time: '16:00',
-          flower: 'Kệ vàng', shipping: 'Shop book ship', address: '', flowerTotal: '500000',
+          flower: 'Kệ vàng', shipping: 'Shop book ship', orderSource: 'Zalo', address: '', flowerTotal: '500000',
           paymentState: 'deposit', depositAmount: '250000', sale: 'cmui'
         }
       };
@@ -697,7 +699,7 @@ describe('Production Readiness 4: Bot Pre-Submit Rule Enforcement + Live OPS v33
       // Bot MUST enforce flowerTotal >= 1, deposit >= 50% flowerTotal (ignoring ship/accessories),
       // and Shop book ship reminder BEFORE calling live API v33 (just as Form V3.1 validates client-side)
       const zeroFlowerValidation = coreMod.validateOrderAgainstRules({
-        fields: { customer: 'Hương', flower: 'Tulip', date: '2026-12-29', time: '16:00', shipping: 'Shop book ship', flowerTotal: '0', sale: 'cmui' }
+        fields: { customer: 'Hương', flower: 'Tulip', date: '2026-12-29', time: '16:00', shipping: 'Shop book ship', orderSource: 'Zalo', flowerTotal: '0', sale: 'cmui' }
       }, coreMod.DEFAULT_OPS_ORDER_RULES);
       assert.equal(zeroFlowerValidation.ok, false);
       assert.ok(zeroFlowerValidation.missing.includes('tiền hoa'));
@@ -705,7 +707,7 @@ describe('Production Readiness 4: Bot Pre-Submit Rule Enforcement + Live OPS v33
       const lowDepositValidation = coreMod.validateOrderAgainstRules({
         fields: {
           customer: 'Hương', flower: 'Tulip', date: '2026-12-29', time: '16:00',
-          shipping: 'Shop book ship', address: '', flowerTotal: '350000',
+          shipping: 'Shop book ship', orderSource: 'Zalo', address: '', flowerTotal: '350000',
           paymentState: 'deposit', depositAmount: '174999',
           shipFee: '100000', card: true, cardQty: 1, banner: true, bannerQty: 1, sale: 'cmui'
         }
@@ -716,7 +718,7 @@ describe('Production Readiness 4: Bot Pre-Submit Rule Enforcement + Live OPS v33
       const exact50Validation = coreMod.validateOrderAgainstRules({
         fields: {
           customer: 'Hương', flower: 'Tulip', date: '2026-12-29', time: '16:00',
-          shipping: 'Shop book ship', address: '', flowerTotal: '350000',
+          shipping: 'Shop book ship', orderSource: 'Zalo', address: '', flowerTotal: '350000',
           paymentState: 'deposit', depositAmount: '175000',
           card: true, cardQty: 3, cardText: 'Thiệp', banner: true, bannerQty: 2, bannerText: 'Banner', sale: 'cmui'
         }
@@ -1132,7 +1134,7 @@ describe('Production Readiness 8: Bot Production Acceptance — 350k/200k Deposi
         GEMINI_FETCHER: async (_u, init = {}) => {
           const bodyStr = String(init.body || '');
           const extracted = bodyStr.includes('170k')
-            ? { customer: 'Ngọc Hân', phone: '0909333444', flower: 'bó hồng kem', flowerTotal: 350000, date: '29/12', time: '15:00', shipping: 'Ghé lấy', paymentState: 'deposit', depositAmount: 170000 }
+            ? { customer: 'Ngọc Hân', phone: '0909333444', flower: 'bó hồng kem', flowerTotal: 350000, date: '29/12', time: '15:00', shipping: 'Ghé lấy', orderSource: 'Zalo', paymentState: 'deposit', depositAmount: 170000 }
             : { paymentState: 'deposit', depositAmount: 200000 };
           const sse = `data: ${JSON.stringify({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(extracted) }] } }] })}\n\n`;
           return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
@@ -1173,7 +1175,7 @@ describe('Production Readiness 8: Bot Production Acceptance — 350k/200k Deposi
           chat: { id: 5252724920, type: 'private' },
           from: { id: 5252724920 },
           photo: [{ file_id: 'f_350k', file_unique_id: 'u_350k' }],
-          caption: 'Khách Ngọc Hân 0909333444 đặt bó hồng kem 350k, ngày 29/12 lúc 15:00 ghé lấy, đã cọc 170k'
+          caption: 'Khách Ngọc Hân 0909333444 đặt bó hồng kem 350k, ngày 29/12 lúc 15:00 ghé lấy, nguồn Zalo, đã cọc 170k'
         }
       }), env);
       await workerMod.handleTelegramWebhook(makeWebhookReq({
@@ -1273,6 +1275,7 @@ describe('Production Readiness 8: Bot Production Acceptance — 350k/200k Deposi
                     date: '29/12',
                     time: '17:30',
                     shipping: 'Shop book ship',
+                    orderSource: 'Page/IG',
                     address: null,
                     card: true,
                     cardQty: 2,
@@ -1300,7 +1303,7 @@ describe('Production Readiness 8: Bot Production Acceptance — 350k/200k Deposi
           chat: { id: 5252724920, type: 'private' },
           from: { id: 5252724920 },
           photo: [{ file_id: 'f_acc_qty', file_unique_id: 'u_acc_qty' }],
-          caption: 'Chị Thảo Phụ Kiện 0909444555 đặt kệ lan vàng 400k, 2 thiệp "Mừng khai trương", 2 banner "Công ty Phát Đạt", 17:30 29/12 shop giao, cọc 200k'
+          caption: 'Chị Thảo Phụ Kiện 0909444555 đặt kệ lan vàng 400k, 2 thiệp "Mừng khai trương", 2 banner "Công ty Phát Đạt", 17:30 29/12 shop giao, nguồn Page/IG, cọc 200k'
         }
       }), accEnv);
       assert.ok(sentReplies.at(-1).includes('Nhắc bổ sung'), 'Missing Shop book ship address must trigger reminder in summary');
@@ -1324,7 +1327,7 @@ describe('Production Readiness 8: Bot Production Acceptance — 350k/200k Deposi
         requestId: 'req-exact-50-350k',
         fields: {
           customer: 'Khách Biên 50%', phone: '0909000111', date: '2026-12-29', time: '17:00',
-          flower: 'Bó cúc mẫu đơn', shipping: 'Ghé lấy', address: '', flowerTotal: '350000',
+          flower: 'Bó cúc mẫu đơn', shipping: 'Ghé lấy', orderSource: 'Zalo', address: '', flowerTotal: '350000',
           paymentState: 'deposit', depositAmount: '175000', sale: 'cmui'
         }
       }, [], [], baseMock.fetcher, { opsApiKey: VALID_JWT });
@@ -1388,6 +1391,7 @@ describe('Production Readiness 9: Gemini API Free Quota/Overload (429/503) — K
                   date: '29/12',
                   time: '16:30',
                   shipping: 'Shop book ship',
+                  orderSource: 'TikTok',
                   address: '15 Lý Tự Trọng Q1'
                 })
               }]
@@ -1441,7 +1445,7 @@ describe('Production Readiness 9: Gemini API Free Quota/Overload (429/503) — K
       // Owner manually supplements during ongoing 429 -> must NOT lose original pendingAiText and completes draft for /confirm
       await workerMod.handleTelegramWebhook(makeWebhookReq({
         update_id: 90002,
-        message: { chat: { id: 5252724920, type: 'private' }, from: { id: 5252724920 }, text: 'ship: Ghé lấy\ntên khách: Chị Lan Thủ Công\nhoa: Bó hoa mẫu 450k' }
+        message: { chat: { id: 5252724920, type: 'private' }, from: { id: 5252724920 }, text: 'ship: Ghé lấy\nnguồn: Zalo\ntên khách: Chị Lan Thủ Công\nhoa: Bó hoa mẫu 450k' }
       }), env);
       drafts = await d1Store.loadDrafts(botD1, 5252724920);
       d1 = drafts[drafts.__active];

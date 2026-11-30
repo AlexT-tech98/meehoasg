@@ -15,6 +15,8 @@ import {
   normalizeDate,
   normalizeTime,
   normalizeShipping,
+  normalizeOrderSource,
+  ORDER_SOURCE_VALUES,
   detectPromptInjection,
   isBillCaption,
   cmdNew,
@@ -95,6 +97,15 @@ export const SHIPPING_CALLBACK_MAP = {
   g: 'Ghé lấy'
 };
 
+export const ORDER_SOURCE_CALLBACK_MAP = {
+  th: 'Threads',
+  tt: 'TikTok',
+  pg: 'Page/IG',
+  zl: 'Zalo',
+  gm: 'Google Map',
+  gt: 'Khách ghé tiệm'
+};
+
 /**
  * Encode compact callback_data strictly within Telegram's 64-byte UTF-8 limit,
  * binding every button to its exact draftId and monotonic draft version.
@@ -102,8 +113,8 @@ export const SHIPPING_CALLBACK_MAP = {
 export function encodeCallbackData(action, draftId, version, extra = null) {
   const safeId = String(draftId || '0').trim() || '0';
   const safeVer = Math.max(0, Math.floor(Number(version) || 0));
-  if (action === 'sh') {
-    return `ob:sh:${String(extra || '')}:${safeId}:${safeVer}`;
+  if (action === 'sh' || action === 'sr') {
+    return `ob:${action}:${String(extra || '')}:${safeId}:${safeVer}`;
   }
   return `ob:${String(action || '')}:${safeId}:${safeVer}`;
 }
@@ -123,6 +134,15 @@ export function parseCallbackData(raw) {
     const version = Number(parts[4]);
     if (!shippingValue || !draftId || !Number.isInteger(version) || version < 1) return null;
     return { action: 'sh', shippingCode, shippingValue, draftId, version };
+  }
+  if (parts[1] === 'sr') {
+    if (parts.length !== 5) return null;
+    const sourceCode = parts[2];
+    const orderSourceValue = ORDER_SOURCE_CALLBACK_MAP[sourceCode];
+    const draftId = parts[3];
+    const version = Number(parts[4]);
+    if (!orderSourceValue || !draftId || !Number.isInteger(version) || version < 1) return null;
+    return { action: 'sr', sourceCode, orderSourceValue, draftId, version };
   }
   if (parts.length !== 4) return null;
   const action = parts[1];
@@ -191,6 +211,32 @@ export function buildDraftReplyMarkup(draft, rules = DEFAULT_OPS_ORDER_RULES) {
         ],
         [
           { text: 'Ghé lấy', callback_data: encodeCallbackData('sh', draft.id, version, 'g') }
+        ]
+      ]
+    };
+  }
+
+  const allowedSources = (Array.isArray(rules?.enums?.orderSource) && rules.enums.orderSource.length)
+    ? rules.enums.orderSource
+    : ORDER_SOURCE_VALUES;
+  const currentSource = String(draft.fields?.orderSource || '').trim();
+  const hasOrderSource = Boolean(currentSource && allowedSources.includes(currentSource));
+  if (!hasOrderSource && rules?.requireOrderSource !== false) {
+    return {
+      inline_keyboard: [
+        [
+          { text: 'Threads', callback_data: encodeCallbackData('sr', draft.id, version, 'th') },
+          { text: 'TikTok', callback_data: encodeCallbackData('sr', draft.id, version, 'tt') },
+          { text: 'Page/IG', callback_data: encodeCallbackData('sr', draft.id, version, 'pg') }
+        ],
+        [
+          { text: 'Zalo', callback_data: encodeCallbackData('sr', draft.id, version, 'zl') },
+          { text: 'Google Map', callback_data: encodeCallbackData('sr', draft.id, version, 'gm') },
+          { text: 'Khách ghé tiệm', callback_data: encodeCallbackData('sr', draft.id, version, 'gt') }
+        ],
+        [
+          { text: 'Sửa thông tin', callback_data: encodeCallbackData('ed', draft.id, version) },
+          { text: 'Hủy nháp', callback_data: encodeCallbackData('cx', draft.id, version) }
         ]
       ]
     };
@@ -347,7 +393,7 @@ export function formatDraftSummaryHtml(draft, rules = DEFAULT_OPS_ORDER_RULES) {
       }
       return `<b>${html(line)}</b>`;
     }
-    const labelMatch = line.match(/^(Khách|Mẫu hoa|Nhận|Địa chỉ|Tiền hoa|Thanh toán|Tag note free|Ghi chú|Thiệp \(\d+\)|Banner \(\d+\)|Phí charm|Phí giấy|VAT|Phí ship|Tổng đơn|Ảnh mẫu|Ảnh bill|Ảnh):\s*(.*)$/);
+    const labelMatch = line.match(/^(Khách|Nguồn|Mẫu hoa|Nhận|Địa chỉ|Tiền hoa|Thanh toán|Tag note free|Ghi chú|Thiệp \(\d+\)|Banner \(\d+\)|Phí charm|Phí giấy|VAT|Phí ship|Tổng đơn|Ảnh mẫu|Ảnh bill|Ảnh):\s*(.*)$/);
     if (labelMatch) {
       return `• <b>${html(labelMatch[1])}:</b> ${html(labelMatch[2])}`;
     }
@@ -2227,7 +2273,7 @@ export async function handleTelegramWebhook(request, rawEnv) {
   return new Response('OK', { status: 200 });
 }
 
-const AI_FILLABLE_FIELDS = ['customer', 'phone', 'flower', 'date', 'time', 'shipping', 'address', 'flowerTotal'];
+const AI_FILLABLE_FIELDS = ['customer', 'phone', 'flower', 'date', 'time', 'shipping', 'orderSource', 'address', 'flowerTotal'];
 const isBlankField = v => v === undefined || v === null || String(v).trim() === '';
 const hasExplicitEditIntent = text => {
   const norm = String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
@@ -2419,6 +2465,10 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
     .filter(([k, v]) => {
       if (touched.has(k)) return false;
       if (k === 'customer' && isShippingLikeName(v)) return false;
+      if (k === 'orderSource') {
+        const normSrc = normalizeOrderSource(v, { allowShopTiemAlias: true });
+        if (!ORDER_SOURCE_VALUES.includes(normSrc)) return false;
+      }
       if ((k === 'cardText' || k === 'cardQty') && !allowAiCard) return false;
       if (k === 'cardText') {
         const candNorm = String(v || '').toLowerCase().trim();
@@ -2429,7 +2479,12 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
       if (isBlankField(after?.fields?.[k])) return true;
       return explicitEdit && k !== 'customer';
     })
-    .map(([k, v]) => `${k}: ${String(v).replace(/[\r\n]+/g, ' ').trim()}`);
+    .map(([k, v]) => {
+      const valStr = k === 'orderSource'
+        ? normalizeOrderSource(v, { allowShopTiemAlias: true })
+        : String(v).replace(/[\r\n]+/g, ' ').trim();
+      return `${k}: ${valStr}`;
+    });
   if (!lines.length) {
     return {
       draft: clearAiPending(after),
@@ -2949,6 +3004,7 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
 
     const customer = finalOpsOrder?.customer || draft.fields.customer || '';
     const phone = finalOpsOrder?.phone || draft.fields.phone || '';
+    const orderSource = finalOpsOrder?.orderSource || draft.fields.orderSource || '';
     const flower = finalOpsOrder?.flower || draft.fields.flower || '';
     const date = finalOpsOrder?.date || draft.fields.date || '';
     const time = finalOpsOrder?.time || draft.fields.time || '';
@@ -2979,6 +3035,7 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
       `<b>Mã đơn:</b> <code>${html(opsRes.orderId)}</code>\n` +
       saleLine +
       `<b>Khách:</b> ${customerDisplay}\n` +
+      (orderSource ? `<b>Nguồn:</b> ${html(orderSource)}\n` : '') +
       `<b>Mẫu hoa:</b> ${html(flower)}\n` +
       `<b>Nhận:</b> ${html(time)} · ${html(formatDateVNDisplay(date))} · ${html(shipping)}\n` +
       `<b>Tiền hoa:</b> ${moneyDisplay}\n` +
@@ -3001,7 +3058,7 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
       }
     }
 
-    await replyTg(env, chatId, successMsg.trim().replace(/^<b>(?=Mã đơn|Sale|Khách|Mẫu hoa|Nhận|Tiền hoa|Thanh toán|Đã thu|Ảnh|Bill đính kèm)/gm, '• <b>'), 'HTML', {
+    await replyTg(env, chatId, successMsg.trim().replace(/^<b>(?=Mã đơn|Sale|Khách|Nguồn|Mẫu hoa|Nhận|Tiền hoa|Thanh toán|Đã thu|Ảnh|Bill đính kèm)/gm, '• <b>'), 'HTML', {
       replyMarkup: buildPostSubmitReplyMarkup(drafts[draft.id], runtime.environment === 'production'
         ? 'https://ops.meehoasg.com/'
         : new URL('/', runtime.opsUrl).href)
@@ -3204,7 +3261,7 @@ async function handleCallbackQuery(callbackQuery, drafts, env, userId, chatId, u
     await replyTg(
       env,
       chatId,
-      `Đang sửa nháp #${shortTarget}. Gửi nội dung cần sửa bằng tin nhắn thường (vd: giờ 16h, giá 450k, địa chỉ 88 Lê Lợi Q1, cọc 250k, tag note free: ...).`
+      `Đang sửa nháp #${shortTarget}. Gửi nội dung cần sửa bằng tin nhắn thường (vd: nguồn Zalo, giờ 16h, giá 450k, địa chỉ 88 Lê Lợi Q1, cọc 250k, tag note free: ...).`
     );
     return;
   }
@@ -3235,6 +3292,31 @@ async function handleCallbackQuery(callbackQuery, drafts, env, userId, chatId, u
       env,
       chatId,
       `Đã chọn giao nhận: ${html(shippingValue)}\n\n${formatDraftSummaryHtml(updated, opsRules)}`,
+      'HTML',
+      { replyMarkup: buildDraftReplyMarkup(updated, opsRules) }
+    );
+    return;
+  }
+
+  if (parsed.action === 'sr') {
+    const orderSourceValue = parsed.orderSourceValue;
+    await answerCb(env, cbId, `Đã chọn nguồn: ${orderSourceValue}`);
+    if (cbMsgId) await clearMsgButtons(env, chatId, cbMsgId);
+
+    const applied = applyFields(target, `orderSource: ${orderSourceValue}`, { rules: opsRules });
+    const updated = applied.draft || {
+      ...target,
+      fields: { ...(target.fields || {}), orderSource: orderSourceValue },
+      version: getDraftVersion(target) + 1
+    };
+    updated.lastUpdateId = Math.max(Number(target.lastUpdateId) || 0, updateId || 0);
+    drafts = { ...drafts, [target.id]: updated, __active: target.id };
+    if (env.DB) await saveDrafts(env.DB, userId, drafts);
+
+    await replyTg(
+      env,
+      chatId,
+      `Đã chọn nguồn đơn: ${html(orderSourceValue)}\n\n${formatDraftSummaryHtml(updated, opsRules)}`,
       'HTML',
       { replyMarkup: buildDraftReplyMarkup(updated, opsRules) }
     );
