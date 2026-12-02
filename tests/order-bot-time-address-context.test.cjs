@@ -1,0 +1,769 @@
+/**
+ * MEEHOA Order Bot — Contextual Delivery Time, House-Number-with-H Address,
+ * Gemini Evidence Grounding, Confirmation Blocking & Mock OPS E2E Tests.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { DatabaseSync } = require('node:sqlite');
+
+const ROOT = path.resolve(__dirname, '..');
+const OWNER_ID = 5252724920;
+const WEBHOOK_SECRET = 'test_webhook_secret_ctx';
+
+async function loadModules() {
+  const [coreMod, workerMod, geminiMod, d1Mod] = await Promise.all([
+    import(pathToFileURL(path.join(ROOT, 'order-bot/core.mjs')).href),
+    import(pathToFileURL(path.join(ROOT, 'order-bot/cloudflare/worker.mjs')).href),
+    import(pathToFileURL(path.join(ROOT, 'order-bot/cloudflare/gemini.mjs')).href),
+    import(pathToFileURL(path.join(ROOT, 'order-bot/cloudflare/d1-store.mjs')).href)
+  ]);
+  return { coreMod, workerMod, geminiMod, d1Mod };
+}
+
+function createMockD1() {
+  const sqlite = new DatabaseSync(':memory:');
+  const schema = fs.readFileSync(path.join(ROOT, 'order-bot/cloudflare/schema.sql'), 'utf8');
+  sqlite.exec(schema);
+  const makeStmt = (sql, args = []) => ({
+    bind: (...a) => makeStmt(sql, a),
+    first: async () => sqlite.prepare(sql).get(...args) || null,
+    all: async () => ({ results: sqlite.prepare(sql).all(...args), success: true, meta: { changes: 0 } }),
+    run: async () => {
+      const info = sqlite.prepare(sql).run(...args);
+      return { success: true, meta: { changes: Number(info.changes || 0) } };
+    }
+  });
+  return { prepare: sql => makeStmt(sql) };
+}
+
+function createMockR2() {
+  const objects = new Map();
+  return {
+    objects,
+    async put(key, buffer, options = {}) {
+      objects.set(key, {
+        key,
+        body: buffer,
+        httpMetadata: options.httpMetadata || { contentType: 'image/jpeg' },
+        async arrayBuffer() {
+          if (buffer instanceof ArrayBuffer) return buffer;
+          if (ArrayBuffer.isView(buffer)) return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+          return buffer;
+        }
+      });
+      return { key };
+    },
+    async get(key) {
+      return objects.get(key) || null;
+    },
+    async delete(key) {
+      objects.delete(key);
+    }
+  };
+}
+
+function makeWebhookReq(body) {
+  return new Request('https://meehoa-order-bot-test.workers.dev/webhook', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-telegram-bot-api-secret-token': WEBHOOK_SECRET
+    },
+    body: JSON.stringify(body)
+  });
+}
+
+function makeSseResponse(obj) {
+  const payload = JSON.stringify({
+    candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(obj) }] } }]
+  });
+  return new Response(`data: ${payload}\n\n`, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' }
+  });
+}
+
+function createBotHarness({ geminiFetcher = null, nowIso = '2026-12-02T08:00:00+07:00', opsRules = null } = {}) {
+  const db = createMockD1();
+  const r2 = createMockR2();
+  const sentMessages = [];
+  const callbackAnswers = [];
+  const opsCalls = [];
+  const geminiCalls = [];
+  let orderSeq = 1;
+
+  const env = {
+    DB: db,
+    MEDIA_R2: r2,
+    BOT_TOKEN: 'test-bot-token',
+    OPS_TOKEN: 'test-ops-token',
+    OPS_API_URL: 'https://mock-ops.example.test/api-core',
+    TELEGRAM_SECRET_TOKEN: WEBHOOK_SECRET,
+    ALLOWED_USER_IDS: String(OWNER_ID),
+    GEMINI_API_KEY: 'test-gemini-key',
+    GEMINI_MODEL: 'gemini-4-hydrogen',
+    GEMINI_OPTIONS: { maxRetries: 0, baseDelayMs: 0 },
+    NOW_ISO: nowIso,
+    GEMINI_FETCHER: async (url, opts = {}) => {
+      geminiCalls.push({ url: String(url), body: JSON.parse(opts.body || '{}') });
+      if (geminiFetcher) return geminiFetcher(url, opts);
+      return makeSseResponse({});
+    },
+    TELEGRAM_FETCHER: async (url, opts = {}) => {
+      const u = String(url);
+      if (u.includes('/getFile')) {
+        return new Response(JSON.stringify({ ok: true, result: { file_path: 'photos/sample.jpg', file_size: 16 } }), { status: 200 });
+      }
+      if (u.includes('/file/bot')) {
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]), { status: 200 });
+      }
+      if (u.includes('/sendMessage')) {
+        sentMessages.push(JSON.parse(opts.body || '{}'));
+        return new Response(JSON.stringify({ ok: true, result: { message_id: sentMessages.length } }), { status: 200 });
+      }
+      if (u.includes('/answerCallbackQuery')) {
+        callbackAnswers.push(JSON.parse(opts.body || '{}'));
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      if (u.includes('/editMessageReplyMarkup')) {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    },
+    OPS_SERVICE: {
+      fetch: async (req, init) => {
+        const body = init?.body ? JSON.parse(init.body) : await req.json();
+        opsCalls.push(body);
+        if (body.name === 'getOrderRules') {
+          return new Response(JSON.stringify({
+            ok: true,
+            rules: opsRules || null,
+            caller: { username: 'cmui', role: 'ADMIN', canAssignDefaultSale: true }
+          }), { status: 200 });
+        }
+        if (body.name === 'createOrder') {
+          const id = `MEE-TEST-${String(orderSeq++).padStart(4, '0')}`;
+          const o = body.payload?.order || {};
+          return new Response(JSON.stringify({
+            ok: true,
+            orderId: id,
+            order: {
+              id,
+              customer: o.customer,
+              phone: o.phone,
+              date: o.date,
+              time: o.time,
+              shipping: o.shipping,
+              address: o.address,
+              flower: o.flower,
+              flowerTotal: o.flowerTotal,
+              totalDue: o.flowerTotal,
+              orderSource: o.orderSource,
+              payment: o.payment || 'Chưa thanh toán',
+              paid: 0,
+              debt: o.flowerTotal,
+              sale: 'C Mụi',
+              saleUsername: 'cmui'
+            }
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: false, message: 'Unsupported' }), { status: 400 });
+      }
+    }
+  };
+
+  return { db, r2, env, sentMessages, callbackAnswers, opsCalls, geminiCalls };
+}
+
+function getButtonCallbacks(replyObj) {
+  const rows = replyObj?.reply_markup?.inline_keyboard || [];
+  return rows.flat();
+}
+
+// ---------------------------------------------------------------------------
+// 1. Exact reported 2-line bug case: core + photo+caption + text + past-time warning
+// ---------------------------------------------------------------------------
+
+test('1. Exact 2-line case ("10H sáng 2/12/2026.\\n13H-14H Hưng Phú phường 9 quận 8, HCM") yields time 10:00, date 2026-12-02, full address with 13H-14H across core, photo+caption, and text flows', async () => {
+  const { coreMod, workerMod, d1Mod } = await loadModules();
+  const twoLineInput = '10H sáng 2/12/2026.\n13H-14H Hưng Phú phường 9 quận 8, HCM';
+  const refMorning = new Date('2026-12-02T08:00:00+07:00');
+
+  // A. Core parser direct check
+  const parsed = coreMod.extractNaturalMessage(twoLineInput, {}, refMorning);
+  assert.equal(parsed.fields.time, '10:00');
+  assert.equal(parsed.fields.date, '2026-12-02');
+  assert.equal(parsed.fields.address, '13H-14H Hưng Phú phường 9 quận 8, HCM');
+  assert.equal(parsed.uncertainFields.time, undefined);
+  assert.equal(parsed.analysis.hasHouseNumberH, true);
+
+  // B. Full order via Telegram photo+caption with mock Gemini & mock OPS (morning: not past yet)
+  const fullOrderCaption = [
+    'Khách: Chị Lan',
+    'Hoa: Bó hồng pastel',
+    'Giá: 500k',
+    '10H sáng 2/12/2026.',
+    '13H-14H Hưng Phú phường 9 quận 8, HCM',
+    'Nguồn: Zalo'
+  ].join('\n');
+
+  const hPhoto = createBotHarness({
+    nowIso: '2026-12-02T08:00:00+07:00',
+    geminiFetcher: async () => makeSseResponse({
+      customer: 'Lan',
+      flower: 'Bó hồng pastel',
+      flowerTotal: 500000,
+      date: '2026-12-02',
+      time: '10:00',
+      address: '13H-14H Hưng Phú phường 9 quận 8, HCM',
+      shipping: 'Shop book ship',
+      orderSource: 'Zalo',
+      timeStatus: 'exact',
+      evidence: {
+        date: '2/12/2026',
+        time: '10H sáng',
+        address: '13H-14H Hưng Phú phường 9 quận 8, HCM'
+      }
+    })
+  });
+
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 1001,
+    message: {
+      message_id: 1001,
+      date: 1796173200,
+      chat: { id: OWNER_ID, type: 'private' },
+      from: { id: OWNER_ID },
+      photo: [{ file_id: 'f_sample_1', file_unique_id: 'u_sample_1' }],
+      caption: fullOrderCaption
+    }
+  }), hPhoto.env);
+
+  // Gemini must have been invoked to review the whole message due to 13H-14H + 10H context
+  assert.equal(hPhoto.geminiCalls.length, 1);
+  let drafts = await d1Mod.loadDrafts(hPhoto.db, OWNER_ID);
+  let draft = drafts[drafts.__active];
+  assert.equal(draft.fields.time, '10:00');
+  assert.equal(draft.fields.date, '2026-12-02');
+  assert.equal(draft.fields.address, '13H-14H Hưng Phú phường 9 quận 8, HCM');
+  assert.equal(draft.fields.shipping, 'Shop book ship');
+  assert.equal(draft.uncertainFields?.time, undefined);
+
+  const photoReply = hPhoto.sentMessages[hPhoto.sentMessages.length - 1];
+  assert.ok(photoReply.text.includes('10:00 · 02/12/2026 · Shop book ship'));
+  assert.ok(photoReply.text.includes('13H-14H Hưng Phú phường 9 quận 8, HCM'));
+  assert.ok(!photoReply.text.includes('đã qua'), 'No past warning at 08:00 for 10:00');
+  assert.ok(getButtonCallbacks(photoReply).some(b => b.text === 'Tạo đơn'), 'Ready button should appear');
+
+  // Confirm via /confirm -> mock OPS receives 10:00, 2026-12-02, full address
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 1002,
+    message: { message_id: 1002, date: 1796173210, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text: '/confirm' }
+  }), hPhoto.env);
+
+  const createCall = hPhoto.opsCalls.find(c => c.name === 'createOrder');
+  assert.ok(createCall, 'createOrder should execute on mock OPS');
+  assert.equal(createCall.payload.order.time, '10:00');
+  assert.equal(createCall.payload.order.date, '2026-12-02');
+  assert.equal(createCall.payload.order.address, '13H-14H Hưng Phú phường 9 quận 8, HCM');
+
+  // C. Text-only message flow at 12:48+07:00 (10:00 has already passed -> clear warning on draft)
+  const hText = createBotHarness({
+    nowIso: '2026-12-02T12:48:00+07:00',
+    geminiFetcher: async () => makeSseResponse({
+      date: '2026-12-02',
+      time: '10:00',
+      address: '13H-14H Hưng Phú phường 9 quận 8, HCM',
+      timeStatus: 'exact',
+      evidence: {
+        date: '2/12/2026',
+        time: '10H sáng',
+        address: '13H-14H Hưng Phú phường 9 quận 8, HCM'
+      }
+    })
+  });
+
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 1010,
+    message: { message_id: 1010, date: 1796190480, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text: '/new' }
+  }), hText.env);
+
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 1011,
+    message: { message_id: 1011, date: 1796190490, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text: twoLineInput }
+  }), hText.env);
+
+  drafts = await d1Mod.loadDrafts(hText.db, OWNER_ID);
+  draft = drafts[drafts.__active];
+  assert.equal(draft.fields.time, '10:00');
+  assert.equal(draft.fields.date, '2026-12-02');
+  assert.equal(draft.fields.address, '13H-14H Hưng Phú phường 9 quận 8, HCM');
+
+  const textReply = hText.sentMessages[hText.sentMessages.length - 1];
+  assert.ok(textReply.text.includes('10:00 · 02/12/2026'));
+  assert.ok(textReply.text.includes('13H-14H Hưng Phú phường 9 quận 8, HCM'));
+  assert.ok(textReply.text.includes('Giờ nhận 10:00 ngày 02/12/2026 đã qua'), 'Past delivery time warning must be shown clearly on draft');
+});
+
+// ---------------------------------------------------------------------------
+// 2. True delivery time windows vs house number with H
+// ---------------------------------------------------------------------------
+
+test('2. "Giao từ 13h đến 14h" is recognized as a delivery time window, asks which hour to lock in, and blocks both /confirm and inline confirm button', async () => {
+  const { coreMod, workerMod, d1Mod } = await loadModules();
+
+  const smart = coreMod.parseSmartTime('Giao từ 13h đến 14h');
+  assert.equal(smart.isUncertain, true);
+  assert.equal(smart.isTimeWindow, true);
+  assert.deepEqual(smart.timeWindow, { start: '13:00', end: '14:00', raw: 'Giao từ 13h đến 14h' });
+
+  // Combined case: real time window AND house-number-H address in same message
+  const combined = coreMod.extractNaturalMessage(
+    'Giao từ 13h đến 14h tại 13H-14H Hưng Phú phường 9 quận 8, HCM',
+    {},
+    new Date('2026-12-02T08:00:00+07:00')
+  );
+  assert.equal(combined.fields.time, undefined);
+  assert.equal(combined.fields.address, '13H-14H Hưng Phú phường 9 quận 8, HCM');
+  assert.equal(combined.analysis.hasTimeWindow, true);
+  assert.ok(combined.uncertainFields.time.includes('13:00–14:00'));
+
+  // Full Telegram flow even if Gemini tries to guess 13:00 from the window
+  const h = createBotHarness({
+    nowIso: '2026-12-02T08:00:00+07:00',
+    geminiFetcher: async () => makeSseResponse({
+      customer: 'Hùng',
+      flower: 'Bó hướng dương',
+      flowerTotal: 450000,
+      date: '2026-12-05',
+      time: '13:00',
+      shipping: 'Ghé lấy',
+      orderSource: 'Zalo',
+      evidence: {
+        time: 'Giao từ 13h đến 14h'
+      }
+    })
+  });
+
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 2001,
+    message: {
+      message_id: 2001,
+      date: 1796173200,
+      chat: { id: OWNER_ID, type: 'private' },
+      from: { id: OWNER_ID },
+      photo: [{ file_id: 'f_win', file_unique_id: 'u_win' }],
+      caption: 'Khách: Hùng\nHoa: Bó hướng dương\nGiá: 450k\nNgày: 05/12/2026\nGiao từ 13h đến 14h\nGhé lấy\nNguồn: Zalo'
+    }
+  }), h.env);
+
+  const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+  const draft = drafts[drafts.__active];
+  assert.equal(draft.fields.time, undefined, 'Must NOT pick 13:00 from a time window');
+  assert.ok(draft.uncertainFields.time, 'Must flag uncertain time window');
+
+  const summaryMsg = h.sentMessages[h.sentMessages.length - 1];
+  assert.ok(summaryMsg.text.includes('13:00–14:00'));
+  assert.ok(summaryMsg.text.includes('chốt mốc giờ nào'));
+  assert.equal(getButtonCallbacks(summaryMsg).some(b => b.text === 'Tạo đơn'), false, 'Confirm button must be hidden');
+
+  // Block /confirm command
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 2002,
+    message: { message_id: 2002, date: 1796173210, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text: '/confirm' }
+  }), h.env);
+  assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 0);
+
+  // Block inline confirm callback (ob:cf:<draftId>:<version>)
+  const version = coreMod.getDraftVersion(draft);
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 2003,
+    callback_query: {
+      id: 'cb_win_cf',
+      from: { id: OWNER_ID },
+      message: { message_id: 1, chat: { id: OWNER_ID, type: 'private' } },
+      data: workerMod.encodeCallbackData('cf', draft.id, version)
+    }
+  }), h.env);
+  assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 0, 'Inline confirm button must also be blocked');
+});
+
+// ---------------------------------------------------------------------------
+// 3. Conflicting delivery times block both confirmation paths
+// ---------------------------------------------------------------------------
+
+test('3. Two conflicting delivery times make bot ask back and block both /confirm and inline confirm button', async () => {
+  const { coreMod, workerMod, d1Mod } = await loadModules();
+
+  const h = createBotHarness({
+    nowIso: '2026-12-02T08:00:00+07:00',
+    geminiFetcher: async () => makeSseResponse({
+      time: '10:00',
+      timeStatus: 'conflict',
+      evidence: {
+        time: '10h sáng 05/12/2026 ... Giao lúc 15h'
+      }
+    })
+  });
+
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 3001,
+    message: {
+      message_id: 3001,
+      date: 1796173200,
+      chat: { id: OWNER_ID, type: 'private' },
+      from: { id: OWNER_ID },
+      photo: [{ file_id: 'f_conf', file_unique_id: 'u_conf' }],
+      caption: 'Khách: Minh\nHoa: Bó tulip trắng\nGiá: 600k\n10h sáng 05/12/2026\nGiao lúc 15h\nGhé lấy\nNguồn: Page/IG'
+    }
+  }), h.env);
+
+  const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+  const draft = drafts[drafts.__active];
+  assert.equal(draft.fields.time, undefined);
+  assert.ok(draft.uncertainFields.time);
+  assert.ok(draft.uncertainFields.time.includes('10:00'));
+  assert.ok(draft.uncertainFields.time.includes('15:00'));
+
+  const reply = h.sentMessages[h.sentMessages.length - 1];
+  assert.ok(reply.text.includes('chốt giờ nhận nào'));
+  assert.equal(getButtonCallbacks(reply).some(b => b.text === 'Tạo đơn'), false);
+
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 3002,
+    message: { message_id: 3002, date: 1796173210, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text: '/confirm' }
+  }), h.env);
+  assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 0);
+
+  const version = coreMod.getDraftVersion(draft);
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 3003,
+    callback_query: {
+      id: 'cb_conf_cf',
+      from: { id: OWNER_ID },
+      message: { message_id: 1, chat: { id: OWNER_ID, type: 'private' } },
+      data: workerMod.encodeCallbackData('cf', draft.id, version)
+    }
+  }), h.env);
+  assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// 4. Gemini full-context disambiguation & grounded evidence verification
+// ---------------------------------------------------------------------------
+
+test('4. Gemini reviews full message even when all fields are already filled, overrides wrong pre-filled time/address with grounded evidence, and rejects fabricated or house-number evidence', async () => {
+  const { coreMod, workerMod } = await loadModules();
+  const text = 'Khách: Thảo\nHoa: Bó hồng\nGiá: 500k\n10H sáng 2/12/2026.\n13H-14H Hưng Phú phường 9 quận 8, HCM\nGhé lấy\nNguồn: Zalo';
+
+  // Simulate a stale/legacy pre-filled structured parse (all fields filled, zero stillMissing, but wrong 13:00 & truncated address)
+  const wrongStructured = {
+    draft: {
+      id: 'd-stale',
+      fields: {
+        customer: 'Thảo',
+        phone: '0909123456',
+        flower: 'Bó hồng',
+        flowerTotal: '500000',
+        date: '2026-12-02',
+        time: '13:00',
+        shipping: 'Shop book ship',
+        orderSource: 'Zalo',
+        address: 'Hưng Phú phường 9 quận 8, HCM'
+      },
+      uncertainFields: {}
+    },
+    changes: [
+      { field: 'time', value: '13:00' },
+      { field: 'address', value: 'Hưng Phú phường 9 quận 8, HCM' }
+    ],
+    warnings: []
+  };
+
+  // A. Valid grounded evidence overrides pre-filled 13:00 -> 10:00 and restores 13H-14H in address
+  const hGood = createBotHarness({
+    geminiFetcher: async () => makeSseResponse({
+      date: '2026-12-02',
+      time: '10:00',
+      address: '13H-14H Hưng Phú phường 9 quận 8, HCM',
+      timeStatus: 'exact',
+      evidence: {
+        date: '2/12/2026',
+        time: '10H sáng',
+        address: '13H-14H Hưng Phú phường 9 quận 8, HCM'
+      }
+    })
+  });
+  const resGood = await workerMod.mergeAiFallback(
+    wrongStructured.draft,
+    text,
+    wrongStructured,
+    hGood.env,
+    coreMod.DEFAULT_OPS_ORDER_RULES,
+    OWNER_ID,
+    { referenceDate: new Date('2026-12-02T08:00:00+07:00') }
+  );
+  assert.equal(hGood.geminiCalls.length, 1, 'Gemini must run even when stillMissing is empty');
+  assert.equal(resGood.draft.fields.time, '10:00');
+  assert.equal(resGood.draft.fields.address, '13H-14H Hưng Phú phường 9 quận 8, HCM');
+
+  // B. Fabricated quote (not in message) and house-number cited as time MUST be rejected
+  const hFake = createBotHarness({
+    geminiFetcher: async () => makeSseResponse({
+      time: '15:00',
+      address: 'Hưng Phú phường 9 quận 8, HCM',
+      evidence: {
+        time: 'Giao lúc 15h chiều',
+        address: 'Hưng Phú phường 9 quận 8, HCM'
+      }
+    })
+  });
+  const resFake = await workerMod.mergeAiFallback(
+    wrongStructured.draft,
+    text,
+    wrongStructured,
+    hFake.env,
+    coreMod.DEFAULT_OPS_ORDER_RULES,
+    OWNER_ID,
+    { referenceDate: new Date('2026-12-02T08:00:00+07:00') }
+  );
+  assert.equal(resFake.draft.fields.time, '13:00', 'Ungrounded time must NOT override');
+
+  const hHouseAsTime = createBotHarness({
+    geminiFetcher: async () => makeSseResponse({
+      time: '13:00',
+      evidence: {
+        time: '13H-14H'
+      }
+    })
+  });
+  const resHouse = await workerMod.mergeAiFallback(
+    { id: 'd-blank-time', fields: { date: '2026-12-02', address: '13H-14H Hưng Phú phường 9 quận 8, HCM' }, uncertainFields: {} },
+    '13H-14H Hưng Phú phường 9 quận 8, HCM',
+    { draft: { id: 'd-blank-time', fields: { address: '13H-14H Hưng Phú phường 9 quận 8, HCM' }, uncertainFields: {} }, changes: [{ field: 'address', value: '13H-14H Hưng Phú phường 9 quận 8, HCM' }], warnings: [] },
+    hHouseAsTime.env,
+    coreMod.DEFAULT_OPS_ORDER_RULES,
+    OWNER_ID,
+    { referenceDate: new Date('2026-12-02T08:00:00+07:00') }
+  );
+  assert.equal(resHouse.draft.fields.time, undefined, 'House-number-H span must NEVER be accepted as delivery time');
+});
+
+// ---------------------------------------------------------------------------
+// 5. Follow-up "đổi giờ nhận sang 11h" updates active draft & clears warning
+// ---------------------------------------------------------------------------
+
+test('5. "đổi giờ nhận sang 11h" updates active draft, resolves time uncertainty/past warning, and submits 11:00 to mock OPS', async () => {
+  const { workerMod, d1Mod } = await loadModules();
+  const h = createBotHarness({
+    nowIso: '2026-12-02T10:30:00+07:00',
+    geminiFetcher: async () => makeSseResponse({
+      customer: 'Nhi',
+      flower: 'Bó hồng kem',
+      flowerTotal: 550000,
+      date: '2026-12-02',
+      time: '10:00',
+      address: '13H-14H Hưng Phú phường 9 quận 8, HCM',
+      shipping: 'Shop book ship',
+      orderSource: 'Zalo',
+      evidence: {
+        date: '2/12/2026',
+        time: '10H sáng',
+        address: '13H-14H Hưng Phú phường 9 quận 8, HCM'
+      }
+    })
+  });
+
+  // Step 1: initial photo+caption with past time 10:00 (current time is 10:30)
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 5001,
+    message: {
+      message_id: 5001,
+      date: 1796182200,
+      chat: { id: OWNER_ID, type: 'private' },
+      from: { id: OWNER_ID },
+      photo: [{ file_id: 'f_5', file_unique_id: 'u_5' }],
+      caption: 'Khách: Nhi\nHoa: Bó hồng kem\nGiá: 550k\n10H sáng 2/12/2026.\n13H-14H Hưng Phú phường 9 quận 8, HCM\nNguồn: Zalo'
+    }
+  }), h.env);
+
+  let drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+  const firstDraftId = drafts.__active;
+  assert.equal(drafts[firstDraftId].fields.time, '10:00');
+  assert.ok(h.sentMessages[h.sentMessages.length - 1].text.includes('đã qua'), 'Past warning shown for 10:00 at 10:30');
+
+  // Step 2: user sends "đổi giờ nhận sang 11h"
+  const geminiCallsBeforeEdit = h.geminiCalls.length;
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 5002,
+    message: {
+      message_id: 5002,
+      date: 1796182210,
+      chat: { id: OWNER_ID, type: 'private' },
+      from: { id: OWNER_ID },
+      text: 'đổi giờ nhận sang 11h'
+    }
+  }), h.env);
+
+  assert.equal(h.geminiCalls.length, geminiCallsBeforeEdit, 'Clean structured edit must not require Gemini call');
+  drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+  assert.equal(drafts.__active, firstDraftId, 'Must update the exact same active draft');
+  assert.equal(drafts[firstDraftId].fields.time, '11:00');
+  assert.equal(drafts[firstDraftId].uncertainFields.time, undefined);
+
+  const editReply = h.sentMessages[h.sentMessages.length - 1];
+  assert.ok(editReply.text.includes('11:00 · 02/12/2026'));
+  assert.ok(!editReply.text.includes('đã qua'), 'Past warning must disappear once time is updated to 11:00');
+
+  // Confirm via inline button -> creates 1 order on mock OPS with 11:00
+  const cfBtn = getButtonCallbacks(editReply).find(b => b.text === 'Tạo đơn');
+  assert.ok(cfBtn, 'Confirm inline button should be available');
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 5003,
+    callback_query: {
+      id: 'cb_edit_cf',
+      from: { id: OWNER_ID },
+      message: { message_id: 2, chat: { id: OWNER_ID, type: 'private' } },
+      data: cfBtn.callback_data
+    }
+  }), h.env);
+
+  const creates = h.opsCalls.filter(c => c.name === 'createOrder');
+  assert.equal(creates.length, 1);
+  assert.equal(creates[0].payload.order.time, '11:00');
+  assert.equal(creates[0].payload.order.address, '13H-14H Hưng Phú phường 9 quận 8, HCM');
+});
+
+// ---------------------------------------------------------------------------
+// 6. Gemini error / timeout keeps draft & blocks order creation when time is unclear
+// ---------------------------------------------------------------------------
+
+test('6. When Gemini fails (503 or timeout), draft is preserved and unclear delivery time still blocks order creation on both paths', async () => {
+  const { coreMod, workerMod, d1Mod } = await loadModules();
+
+  for (const mode of ['503', 'timeout']) {
+    const h = createBotHarness({
+      nowIso: '2026-12-02T08:00:00+07:00',
+      geminiFetcher: async () => {
+        if (mode === '503') {
+          return new Response(JSON.stringify({ error: { code: 503, status: 'UNAVAILABLE', message: 'Overload' } }), { status: 503 });
+        }
+        const err = new Error('The operation was aborted.');
+        err.name = 'AbortError';
+        throw err;
+      }
+    });
+
+    await workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: mode === '503' ? 6001 : 6101,
+      message: {
+        message_id: 6001,
+        date: 1796173200,
+        chat: { id: OWNER_ID, type: 'private' },
+        from: { id: OWNER_ID },
+        photo: [{ file_id: `f_${mode}`, file_unique_id: `u_${mode}` }],
+        caption: 'Khách: Bình\nHoa: Bó cúc mẫu đơn\nGiá: 700k\nNgày: 05/12/2026\nGiao từ 13h đến 14h\nGhé lấy\nNguồn: Zalo'
+      }
+    }), h.env);
+
+    const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+    const draft = drafts[drafts.__active];
+    assert.ok(draft, `Draft must remain saved on Gemini ${mode}`);
+    assert.equal(draft.fields.customer, 'Bình');
+    assert.equal(draft.fields.time, undefined);
+    assert.ok(draft.uncertainFields.time);
+    assert.ok(draft.pendingAiText);
+
+    await workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: mode === '503' ? 6002 : 6102,
+      message: { message_id: 6002, date: 1796173210, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text: '/confirm' }
+    }), h.env);
+    assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 0);
+
+    const version = coreMod.getDraftVersion(draft);
+    await workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: mode === '503' ? 6003 : 6103,
+      callback_query: {
+        id: `cb_${mode}`,
+        from: { id: OWNER_ID },
+        message: { message_id: 1, chat: { id: OWNER_ID, type: 'private' } },
+        data: workerMod.encodeCallbackData('cf', draft.id, version)
+      }
+    }), h.env);
+    assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 0);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7. Preserved payment/bill/anti-duplicate rules across photo+caption and text
+// ---------------------------------------------------------------------------
+
+test('7. Full Paid still requires bill photo, rejects duplicate /confirm with same requestId, and works cleanly across text & photo flows', async () => {
+  const { workerMod, d1Mod } = await loadModules();
+  const h = createBotHarness({
+    nowIso: '2026-12-02T08:00:00+07:00',
+    geminiFetcher: async () => makeSseResponse({
+      date: '2026-12-02',
+      time: '10:00',
+      address: '13H-14H Hưng Phú phường 9 quận 8, HCM',
+      timeStatus: 'exact',
+      evidence: {
+        date: '2/12/2026',
+        time: '10H sáng',
+        address: '13H-14H Hưng Phú phường 9 quận 8, HCM'
+      }
+    })
+  });
+
+  // Photo+caption with Full Paid (no bill yet) -> must block confirm
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 7001,
+    message: {
+      message_id: 7001,
+      date: 1796173200,
+      chat: { id: OWNER_ID, type: 'private' },
+      from: { id: OWNER_ID },
+      photo: [{ file_id: 'f_fp_sample', file_unique_id: 'u_fp_sample' }],
+      caption: 'Khách: Vy\nHoa: Bó hồng\nFullpaid 530k (hoa 500k, ship 30k)\n10H sáng 2/12/2026.\n13H-14H Hưng Phú phường 9 quận 8, HCM\nNguồn: Zalo'
+    }
+  }), h.env);
+
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 7002,
+    message: { message_id: 7002, date: 1796173210, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text: '/confirm' }
+  }), h.env);
+  assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 0, 'Full Paid without bill must stay blocked');
+
+  // Attach bill photo -> confirm succeeds once; second /confirm does NOT create duplicate
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 7003,
+    message: {
+      message_id: 7003,
+      date: 1796173220,
+      chat: { id: OWNER_ID, type: 'private' },
+      from: { id: OWNER_ID },
+      photo: [{ file_id: 'f_fp_bill', file_unique_id: 'u_fp_bill' }],
+      caption: 'bill ck'
+    }
+  }), h.env);
+
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 7004,
+    message: { message_id: 7004, date: 1796173230, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text: '/confirm' }
+  }), h.env);
+  await workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: 7005,
+    message: { message_id: 7005, date: 1796173240, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text: '/confirm' }
+  }), h.env);
+
+  const creates = h.opsCalls.filter(c => c.name === 'createOrder');
+  assert.equal(creates.length, 1, 'Repeat /confirm must never create duplicate OPS orders');
+  const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+  const submitted = drafts[drafts.__active];
+  assert.equal(submitted.status, 'submitted');
+  assert.equal(submitted.fields.time, '10:00');
+  assert.equal(submitted.fields.address, '13H-14H Hưng Phú phường 9 quận 8, HCM');
+});

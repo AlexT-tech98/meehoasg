@@ -13,10 +13,13 @@ Quy tắc trích xuất:
 1. customer: Tên khách hàng (chuỗi, bỏ các xưng hô thừa như chị, em, anh). Không tự đoán nếu không có tên cụ thể.
 2. phone: Số điện thoại nhận hoặc đặt hoa (chuỗi). Không tự đoán nếu không có trong tin nhắn.
 3. flower: Mô tả hoa hoặc mẫu hoa (chuỗi).
-4. date: Ngày nhận hoa. Nếu có đủ năm thì trả YYYY-MM-DD; nếu chỉ có DD/MM thì giữ nguyên DD/MM (KHÔNG tự bịa năm). Nếu không có ngày rõ ràng thì để null.
-5. time: Giờ nhận hoa định dạng HH:MM (24h). Ví dụ: 9h -> 09:00, 14h30 -> 14:30. Nếu không rõ giờ cụ thể thì để null.
+4. date: Ngày nhận hoa. Nếu có đủ năm thì trả YYYY-MM-DD; nếu chỉ có DD/MM thì giữ nguyên DD/MM (KHÔNG tự bịa năm). Nếu không có ngày rõ ràng hoặc có 2 ngày xung đột thì để null.
+5. time: Giờ nhận hoa định dạng HH:MM (24h). Ví dụ: 9h -> 09:00, 14h30 -> 14:30.
+   - PHẢI đọc toàn bộ tin nhắn theo ngữ cảnh để phân biệt giờ nhận đi cùng ngày (ví dụ "10H sáng 2/12/2026" -> 10:00) với số nhà có chữ H (ví dụ "13H-14H Hưng Phú phường 9 quận 8, HCM" -> đây là SỐ NHÀ trong address, TUYỆT ĐỐI KHÔNG lấy 13:00 làm giờ nhận).
+   - Nếu là khung giờ giao thật sự (ví dụ "Giao từ 13h đến 14h", "từ 13h-14h"): để time = null, đặt timeStatus = "window" và timeWindow = "13:00-14:00" (KHÔNG tự chọn 1 giờ trong khung).
+   - Nếu có từ 2 giờ nhận khác nhau gây xung đột hoặc giờ không rõ ràng: để time = null, đặt timeStatus = "conflict" hoặc "ambiguous".
 6. shipping: Chỉ được chọn 1 trong 3 giá trị chính xác: "Shop book ship", "Khách tự book", "Ghé lấy". Nếu không nói rõ thì để null.
-7. address: Địa chỉ giao hàng chi tiết (chuỗi). Nếu không nói rõ thì để null.
+7. address: Địa chỉ giao hàng chi tiết (chuỗi). PHẢI giữ nguyên đầy đủ số nhà có chữ H như "13H-14H Hưng Phú phường 9 quận 8, HCM" — TUYỆT ĐỐI KHÔNG cắt bỏ "13H-14H" khỏi địa chỉ. Nếu không nói rõ thì để null.
 8. flowerTotal: Tổng tiền hoa (số nguyên, ví dụ: 850k -> 850000, 1tr5 -> 1500000). Bỏ các phụ kiện. Nếu không rõ giá thì để null.
 9. note: Lưu ý của khách / ghi chú đơn hàng / lời dặn gói hoa hoặc giao hàng (chuỗi, 0 đ). MỌI dòng ghi "Lưu ý khách", "Lưu ý", "Lưu ý đơn", "Khách dặn", "Note", "Ghi chú" PHẢI đưa vào note, TUYỆT ĐỐI KHÔNG đưa vào cardText.
 10. tagNoteFree: Nội dung in Tag note / Tag note free / tag miễn phí (chuỗi, 0 đ). MỌI dòng ghi "Tag note", "Tag note free", "tag miễn phí", "tag" PHẢI đưa vào tagNoteFree, TUYỆT ĐỐI KHÔNG đưa vào cardText hay cardQty.
@@ -26,6 +29,9 @@ Quy tắc trích xuất:
 14. bannerQty: Số lượng banner (số nguyên từ 1-99, CHỈ trả khi có đề cập banner; mặc định null nếu không có banner).
 15. shipFee: Phí ship theo VNĐ (số nguyên > 0, ví dụ 45k -> 45000) CHỈ KHI tin nhắn/ghi chú nêu rõ phí ship/tiền ship; nếu không nêu rõ phí ship thì BẮT BUỘC để null, tuyệt đối không tự đoán.
 16. orderSource: Nguồn đơn hàng. CHỈ được chọn 1 trong 6 giá trị chính xác: "Threads", "TikTok", "Page/IG", "Zalo", "Google Map", "Khách ghé tiệm" (Facebook/FB/IG/Fanpage -> "Page/IG", GG Map/Maps -> "Google Map", Vãng lai/Ghé tiệm -> "Khách ghé tiệm"). Nếu không nêu rõ nguồn đơn thì BẮT BUỘC để null, KHÔNG tự đoán ("Ghé lấy" là hình thức giao nhận, không phải nguồn đơn).
+17. evidence: Object chứa đoạn văn bản GỐC trích nguyên văn từ tin nhắn khách hàng làm căn cứ cho từng trường đã trích xuất (bắt buộc cho date, time, address khi có mặt). PHẢI chép nguyên văn từng ký tự từ tin nhắn gốc, không diễn giải hay tự chế.
+18. timeStatus: Một trong các giá trị "exact", "window", "ambiguous", "conflict", "missing".
+19. timeWindow: Chuỗi "HH:MM-HH:MM" khi timeStatus = "window" (ví dụ "13:00-14:00"), còn lại để null.
 
 QUY TẮC BẢO MẬT & CHÍNH XÁC:
 - TUYỆT ĐỐI KHÔNG tự bịa hoặc suy đoán bất kỳ trường quan trọng nào (tên khách, SĐT, ngày, giờ, địa chỉ, hình thức ship, giá tiền, phí ship). Trường nào không có trong tin nhắn thì để null.
@@ -127,6 +133,48 @@ export function sanitizeAiFields(parsed) {
   return Object.keys(result).length ? result : null;
 }
 
+const ALLOWED_EVIDENCE_FIELDS = new Set([
+  'customer', 'phone', 'flower', 'date', 'time', 'shipping', 'address', 'flowerTotal', 'orderSource'
+]);
+const ALLOWED_TIME_STATUSES = new Set(['exact', 'window', 'ambiguous', 'conflict', 'missing']);
+
+export function sanitizeAiEvidence(parsed) {
+  const rawEv = parsed?.evidence;
+  if (!rawEv || typeof rawEv !== 'object' || Array.isArray(rawEv)) return null;
+  const result = {};
+  for (const [k, v] of Object.entries(rawEv)) {
+    if (!ALLOWED_EVIDENCE_FIELDS.has(k)) continue;
+    if (typeof v !== 'string') continue;
+    if (hasCorruptedControlChars(v)) continue;
+    const cleaned = v.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (!cleaned || PLACEHOLDER_VALUES.has(cleaned.toLowerCase())) continue;
+    result[k] = cleaned;
+  }
+  return Object.keys(result).length ? result : null;
+}
+
+export function sanitizeAiTimeMeta(parsed) {
+  const rawStatus = typeof parsed?.timeStatus === 'string' ? parsed.timeStatus.trim().toLowerCase() : '';
+  const timeStatus = ALLOWED_TIME_STATUSES.has(rawStatus) ? rawStatus : null;
+  const rawWindow = typeof parsed?.timeWindow === 'string' ? parsed.timeWindow.trim() : '';
+  const timeWindow = /^\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}$/.test(rawWindow) ? rawWindow : null;
+  return { timeStatus, timeWindow };
+}
+
+/**
+ * Verify that an AI-provided evidence quote appears verbatim (up to whitespace collapsing
+ * and case-folding) in the original customer message.
+ */
+export function isEvidenceGroundedInText(quote, sourceText) {
+  if (typeof quote !== 'string' || typeof sourceText !== 'string') return false;
+  if (hasCorruptedControlChars(quote)) return false;
+  const cleanQuote = quote.replace(/\s+/g, ' ').trim();
+  if (cleanQuote.length < 2) return false;
+  if (PLACEHOLDER_VALUES.has(cleanQuote.toLowerCase())) return false;
+  const cleanSource = sourceText.replace(/\s+/g, ' ').trim();
+  return cleanSource.toLowerCase().includes(cleanQuote.toLowerCase());
+}
+
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 export const DEFAULT_GEMINI_TIMEOUT_MS = 20000;
 
@@ -190,7 +238,24 @@ export const ORDER_EXTRACTION_RESPONSE_SCHEMA = {
     cardQty: { type: 'INTEGER', nullable: true },
     bannerQty: { type: 'INTEGER', nullable: true },
     shipFee: { type: 'INTEGER', nullable: true },
-    orderSource: { type: 'STRING', nullable: true }
+    orderSource: { type: 'STRING', nullable: true },
+    evidence: {
+      type: 'OBJECT',
+      nullable: true,
+      properties: {
+        customer: { type: 'STRING', nullable: true },
+        phone: { type: 'STRING', nullable: true },
+        flower: { type: 'STRING', nullable: true },
+        date: { type: 'STRING', nullable: true },
+        time: { type: 'STRING', nullable: true },
+        shipping: { type: 'STRING', nullable: true },
+        address: { type: 'STRING', nullable: true },
+        flowerTotal: { type: 'STRING', nullable: true },
+        orderSource: { type: 'STRING', nullable: true }
+      }
+    },
+    timeStatus: { type: 'STRING', nullable: true },
+    timeWindow: { type: 'STRING', nullable: true }
   }
 };
 
@@ -398,9 +463,13 @@ async function executeGeminiCall(url, endpointName, apiKey, body, fetcher, activ
 
     stage = 'sanitize';
     const corruptedFields = findCorruptedAiFields(parsed);
+    const timeMeta = sanitizeAiTimeMeta(parsed);
     return {
       ok: true,
       fields: sanitizeAiFields(parsed),
+      evidence: sanitizeAiEvidence(parsed),
+      timeStatus: timeMeta.timeStatus,
+      timeWindow: timeMeta.timeWindow,
       corruptedFields: corruptedFields.length ? corruptedFields : undefined,
       model: activeModel,
       endpoint: endpointName,

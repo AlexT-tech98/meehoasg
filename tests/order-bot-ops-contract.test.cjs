@@ -2439,7 +2439,10 @@ test('Contract 24: Gemini 4 Hydrogen omits deprecated temperature, uses response
   assert.ok(hBody.generationConfig.responseSchema?.properties?.shipFee);
   assert.ok(hBody.generationConfig.responseSchema?.properties?.tagNoteFree);
   assert.ok(hBody.generationConfig.responseSchema?.properties?.orderSource);
-  assert.equal(Object.keys(hBody.generationConfig.responseSchema.properties).length, 16);
+  assert.ok(hBody.generationConfig.responseSchema?.properties?.evidence);
+  assert.ok(hBody.generationConfig.responseSchema?.properties?.timeStatus);
+  assert.ok(hBody.generationConfig.responseSchema?.properties?.timeWindow);
+  assert.equal(Object.keys(hBody.generationConfig.responseSchema.properties).length, 19);
 
   const fBody = buildGeminiRequestBody('test text', 'gemini-2.5-flash');
   assert.equal(fBody.generationConfig.temperature, 0.1);

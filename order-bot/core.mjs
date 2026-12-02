@@ -285,34 +285,208 @@ function normalizeMoney(raw) {
   return String(raw).trim();
 }
 
+const ADDRESS_CONTEXT_RE = /\b(dia\s*chi|dc|d\/c|duong|phuong|quan|tp\.?\s*hcm|tphcm|hcm|sai\s*gon|ha\s*noi|ap|xa|huyen|tinh|khu\s*pho|kp\.?|hem|ngo|ngach|chung\s*cu|toa\s*nha|so\s*nha|giao\s*(?:den|tai|qua))\b|(?:^|[\s,/])(?:p|q|tp)\.?\s*\d+\b|(?:^|[\s,/])(?:p|q)\.\s*[a-z]/i;
+const HOUSE_H_TIME_TRIGGER_RE = /(?:^|[\s,;:-])(?:tu|luc|khoang|tam|truoc|sau|gio(?:\s*(?:nhan|giao|lay))?|khung(?:\s*gio)?|vao(?:\s*luc)?|den|toi|sang|trua|chieu)\s*[:=-]?$/i;
+const HOUSE_H_ADDRESS_PREFIX_RE = /(?:^|[\s,;])(?:dia\s*chi(?:\s*(?:nhan|giao(?:\s*hang)?))?|dc|d\/c|so(?:\s*nha)?|giao\s*(?:den|tai|qua)|tai)\s*[:=-]?$/i;
+const HOUSE_H_AFTER_NON_ADDR_RE = /^(?:sang|trua|chieu|toi|khuya|dem|gio|phut|den|toi\b|->|ngay\b|hom\b|mai\b|nhan\b|giao\b|lay\b|ship\b|book\b|coc\b|bank|full|hoa\b|bo\b|ke\b|lang\b|\d{1,2}[/-]\d{1,2})/i;
+const HOUSE_H_AFTER_STREET_RE = /^\s+(?:đường|duong|hẻm|hem|ngõ|ngo|tòa|toa|chung\s*cư|chung\s*cu|[A-ZÀ-Ỹa-zà-ỹ]{2,})/i;
+
+/**
+ * Find spans of Vietnamese house numbers containing "H" (e.g. "13H-14H Hưng Phú phường 9 quận 8, HCM")
+ * so they are preserved inside `address` and never misread as delivery times.
+ */
+export function findHouseNumberHSpans(line) {
+  const src = String(line || '');
+  if (!src) return [];
+  const spans = [];
+  const re = /((?<![A-Za-zÀ-ỹ0-9/:])\d{1,4}[Hh](?:\/\d+[A-Za-z]?)?(?:\s*[-–]\s*\d{1,4}[Hh](?:\/\d+[A-Za-z]?)?)?(?![A-Za-zÀ-ỹ0-9:]))/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const start = m.index;
+    const end = start + m[1].length;
+    const beforeNorm = normalizeTextAscii(src.slice(0, start));
+    const afterRaw = src.slice(end);
+    const afterNorm = normalizeTextAscii(afterRaw);
+
+    if (HOUSE_H_TIME_TRIGGER_RE.test(beforeNorm)) continue;
+    if (!HOUSE_H_AFTER_STREET_RE.test(afterRaw)) continue;
+    if (HOUSE_H_AFTER_NON_ADDR_RE.test(afterNorm)) continue;
+
+    if (ADDRESS_CONTEXT_RE.test(afterNorm) || HOUSE_H_ADDRESS_PREFIX_RE.test(beforeNorm)) {
+      spans.push({ start, end, text: m[1] });
+    }
+  }
+  return spans;
+}
+
+export function maskHouseNumberHSpans(line) {
+  const src = String(line || '');
+  const spans = findHouseNumberHSpans(src);
+  if (!spans.length) return src;
+  let out = src;
+  for (let i = spans.length - 1; i >= 0; i -= 1) {
+    const { start, end } = spans[i];
+    out = out.slice(0, start) + ' '.repeat(end - start) + out.slice(end);
+  }
+  return out;
+}
+
+function normalizePeriodToken(rawPeriod) {
+  if (!rawPeriod) return '';
+  return normalizeTextAscii(rawPeriod);
+}
+
+function normalizeSingleTimeParts(rawHour, rawMinute = '00', rawPeriod = '') {
+  let h = parseInt(rawHour, 10);
+  const m = parseInt(rawMinute ?? '0', 10);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return { ok: false };
+  }
+  const period = normalizePeriodToken(rawPeriod);
+  if (period === 'sang' && h > 12) {
+    return { ok: false, periodConflict: true };
+  }
+  if ((period === 'chieu' || period === 'toi') && h < 12) {
+    h += 12;
+  } else if (period === 'trua' && h >= 1 && h <= 3) {
+    h += 12;
+  }
+  if (h < 0 || h > 23) return { ok: false };
+  return {
+    ok: true,
+    hour: h,
+    minute: m,
+    period,
+    value: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+  };
+}
+
+/**
+ * Extract structured time candidates (windows, exact times, ambiguous phrases) from a line.
+ * Masks house-number-H spans by default so "13H-14H Hưng Phú..." is never read as 13:00–14:00.
+ */
+export function extractTimeCandidates(line, { maskHouseNumbers = true } = {}) {
+  const base = maskHouseNumbers ? maskHouseNumberHSpans(line) : String(line || '');
+  let working = base.normalize('NFC');
+  if (!working.trim()) return [];
+  const candidates = [];
+
+  const maskRange = (start, len) => {
+    working = working.slice(0, start) + ' '.repeat(len) + working.slice(start + len);
+  };
+
+  // Pass A: Time Windows (e.g. "Giao từ 13h đến 14h", "13h-14h", "từ 13 đến 14h", "2h - 4h chiều")
+  const windowBothRe = /(?:(?:giao|nh[aậ]n|l[aấ]y|khung(?:\s*gi[ờo])?)\s+)?(?:t[ừu]\s+)?(\d{1,2})(?:[:hH](\d{2})|[hH])(?:\s*(s[áa]ng|tr[ưưa]+|chi[ềe]u|t[ốo]i))?\s*(?:[đd][ếe]n|t[ớo]i|[-–—~]|->)\s*(\d{1,2})(?:[:hH](\d{2})|[hH])(?:\s*(s[áa]ng|tr[ưưa]+|chi[ềe]u|t[ốo]i))?(?![A-Za-zÀ-ỹ0-9:])/gi;
+  let m;
+  while ((m = windowBothRe.exec(working)) !== null) {
+    const endPeriod = normalizePeriodToken(m[6]);
+    const startPeriod = normalizePeriodToken(m[3]) || (
+      (endPeriod === 'chieu' || endPeriod === 'toi') && Number(m[1]) < 12 && Number(m[1]) <= (Number(m[4]) % 12 || 12)
+        ? endPeriod
+        : ''
+    );
+    const sNorm = normalizeSingleTimeParts(m[1], m[2] || '00', startPeriod);
+    const eNorm = normalizeSingleTimeParts(m[4], m[5] || '00', endPeriod);
+    if (sNorm.ok && eNorm.ok) {
+      candidates.push({ kind: 'window', start: sNorm.value, end: eNorm.value, raw: m[0].trim() });
+      maskRange(m.index, m[0].length);
+    }
+  }
+
+  const windowTuBareStartRe = /(?:(?:giao|nh[aậ]n|l[aấ]y|khung(?:\s*gi[ờo])?)\s+)?t[ừu]\s+(\d{1,2})(?:\s*(s[áa]ng|tr[ưưa]+|chi[ềe]u|t[ốo]i))?\s*(?:[đd][ếe]n|t[ớo]i|[-–—~]|->)\s*(\d{1,2})(?:[:hH](\d{2})|[hH])(?:\s*(s[áa]ng|tr[ưưa]+|chi[ềe]u|t[ốo]i))?(?![A-Za-zÀ-ỹ0-9:])/gi;
+  while ((m = windowTuBareStartRe.exec(working)) !== null) {
+    const endPeriod = normalizePeriodToken(m[5]);
+    const startPeriod = normalizePeriodToken(m[2]) || (
+      (endPeriod === 'chieu' || endPeriod === 'toi') && Number(m[1]) < 12 && Number(m[1]) <= (Number(m[3]) % 12 || 12)
+        ? endPeriod
+        : ''
+    );
+    const sNorm = normalizeSingleTimeParts(m[1], '00', startPeriod);
+    const eNorm = normalizeSingleTimeParts(m[3], m[4] || '00', endPeriod);
+    if (sNorm.ok && eNorm.ok) {
+      candidates.push({ kind: 'window', start: sNorm.value, end: eNorm.value, raw: m[0].trim() });
+      maskRange(m.index, m[0].length);
+    }
+  }
+
+  // Pass B: Exact Times (colon format HH:MM, then H format Xh / XhMM)
+  const detectPrefixPeriod = idx => {
+    const prefix = normalizeTextAscii(working.slice(Math.max(0, idx - 16), idx));
+    const pm = prefix.match(/(?:^|\s)(?:buoi\s+)?(sang|trua|chieu|toi)\s*$/i);
+    return pm ? pm[1] : '';
+  };
+
+  const colonRe = /(?<![A-Za-zÀ-ỹ0-9/:])(\d{1,2}):(\d{2})(?:\s*(s[áa]ng|tr[ưưa]+|chi[ềe]u|t[ốo]i))?(?![A-Za-zÀ-ỹ0-9:])/gi;
+  while ((m = colonRe.exec(working)) !== null) {
+    const period = m[3] || detectPrefixPeriod(m.index);
+    const normT = normalizeSingleTimeParts(m[1], m[2], period);
+    if (normT.ok) {
+      candidates.push({ kind: 'exact', value: normT.value, raw: m[0].trim() });
+      maskRange(m.index, m[0].length);
+    } else if (normT.periodConflict) {
+      candidates.push({ kind: 'ambiguous', raw: m[0].trim() });
+      maskRange(m.index, m[0].length);
+    }
+  }
+
+  const hRe = /(?<![A-Za-zÀ-ỹ0-9/:])(\d{1,2})[hH](\d{2})?(?:\s*(s[áa]ng|tr[ưưa]+|chi[ềe]u|t[ốo]i))?(?![A-Za-zÀ-ỹ0-9:])/gi;
+  while ((m = hRe.exec(working)) !== null) {
+    const period = m[3] || detectPrefixPeriod(m.index);
+    const normT = normalizeSingleTimeParts(m[1], m[2] || '00', period);
+    if (normT.ok) {
+      candidates.push({ kind: 'exact', value: normT.value, raw: m[0].trim() });
+      maskRange(m.index, m[0].length);
+    } else if (normT.periodConflict) {
+      candidates.push({ kind: 'ambiguous', raw: m[0].trim() });
+      maskRange(m.index, m[0].length);
+    }
+  }
+
+  // Pass C: Vague/ambiguous time phrases only when no exact time or window was found
+  if (candidates.length === 0) {
+    const normWorking = normalizeTextAscii(working);
+    const vagueMatch = normWorking.match(/\b(buoi\s*(?:sang|trua|chieu|toi)|sang\s*(?:mai|nay|som|muon)|trua\s*(?:mai|nay)|chieu\s*(?:mai|nay|muon)|toi\s*(?:mai|nay)|dau\s*gio\s*chieu|cuoi\s*gio\s*chieu|gio\s*hanh\s*chinh)\b/i);
+    if (vagueMatch) {
+      candidates.push({ kind: 'ambiguous', raw: vagueMatch[0].trim() });
+    }
+  }
+
+  return candidates;
+}
+
 export function parseSmartTime(raw) {
   if (!raw) return { value: '', isUncertain: false };
-  const s = String(raw).trim().toLowerCase();
-  const n = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+  const cands = extractTimeCandidates(raw, { maskHouseNumbers: true });
+  const windows = cands.filter(c => c.kind === 'window');
+  const exacts = [...new Set(cands.filter(c => c.kind === 'exact').map(c => c.value))];
 
-  const isChieu = /chieu|toi/.test(n);
-
-  const mColon = s.match(/(?:tam|khoang|luc|tam\s*khoang)?\s*(\d{1,2}):(\d{2})/i);
-  if (mColon) {
-    let h = parseInt(mColon[1], 10);
-    const m = mColon[2];
-    if (isChieu && h < 12) h += 12;
-    if (h >= 0 && h <= 23 && parseInt(m, 10) >= 0 && parseInt(m, 10) <= 59) {
-      return { value: `${String(h).padStart(2, '0')}:${m}`, isUncertain: false };
-    }
+  if (windows.length > 0 && exacts.length === 0) {
+    const w = windows[0];
+    return {
+      value: '',
+      isUncertain: true,
+      isTimeWindow: true,
+      timeWindow: { start: w.start, end: w.end, raw: w.raw },
+      reason: `Tin nhắn có khung giờ giao ${w.start}–${w.end} (OPS chỉ lưu 1 mốc giờ). Bạn muốn chốt mốc giờ nào (ví dụ: ${w.start} hay ${w.end})?`
+    };
   }
 
-  const mH = s.match(/(?:tam|khoang|luc)?\s*(\d{1,2})h(\d{2})?/i);
-  if (mH) {
-    let h = parseInt(mH[1], 10);
-    const m = (mH[2] || '00').padStart(2, '0');
-    if (isChieu && h < 12) h += 12;
-    if (h >= 0 && h <= 23 && parseInt(m, 10) >= 0 && parseInt(m, 10) <= 59) {
-      return { value: `${String(h).padStart(2, '0')}:${m}`, isUncertain: false };
-    }
+  if (exacts.length >= 2 || (windows.length > 0 && exacts.length >= 1)) {
+    const labels = [...new Set([...exacts, ...windows.map(w => `${w.start}–${w.end}`)])];
+    return {
+      value: '',
+      isUncertain: true,
+      isConflict: true,
+      candidates: labels,
+      reason: `Tin nhắn có nhiều mốc giờ nhận khác nhau (${labels.join(' và ')}). Bạn muốn chốt giờ nhận nào?`
+    };
   }
 
-  return { value: raw.trim(), isUncertain: true, reason: `Giờ nhận "${raw}" chưa đúng định dạng (ví dụ: 15:00, 21h, 9h30, 3h chiều)` };
+  if (exacts.length === 1) {
+    return { value: exacts[0], isUncertain: false };
+  }
+
+  return { value: String(raw).trim(), isUncertain: true, reason: `Giờ nhận "${raw}" chưa đúng định dạng (ví dụ: 15:00, 21h, 9h30, 3h chiều)` };
 }
 
 export function parseSmartDate(raw, referenceDate = new Date()) {
@@ -635,7 +809,39 @@ export function formatDateVNDisplay(raw) {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : (s || '—');
 }
 
-export function draftSummary(draft, rules = DEFAULT_OPS_ORDER_RULES) {
+export function getPastDeliveryTimeWarning(draft, referenceDate = new Date()) {
+  if (!draft || draft.status === 'submitted') return null;
+  const f = draft.fields || {};
+  const dateStr = String(f.date || '').trim();
+  const timeStr = String(f.time || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(timeStr)) {
+    return null;
+  }
+  if (draft.uncertainFields?.date && /đã qua/i.test(String(draft.uncertainFields.date))) {
+    return null;
+  }
+  const scheduledMs = Date.parse(`${dateStr}T${timeStr}:00+07:00`);
+  const ref = new Date(referenceDate);
+  if (!Number.isFinite(scheduledMs) || !Number.isFinite(ref.getTime())) return null;
+  if (scheduledMs >= ref.getTime()) return null;
+
+  const vnTime = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).format(ref);
+  const vnDate = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric'
+  }).format(ref);
+
+  return `⚠️ Giờ nhận ${timeStr} ngày ${formatDateVNDisplay(dateStr)} đã qua so với hiện tại (${vnTime} ${vnDate}). Vui lòng kiểm tra hoặc đổi lại giờ nhận.`;
+}
+
+export function draftSummary(draft, rules = DEFAULT_OPS_ORDER_RULES, options = {}) {
   const f = draft.fields || {};
   const statusBadge = {
     pending: '',
@@ -759,6 +965,11 @@ export function draftSummary(draft, rules = DEFAULT_OPS_ORDER_RULES) {
     footers.push(`Cần làm rõ: ${uncertain.map(([k, reason]) => `${k}: ${reason}`).join('; ')}`);
   }
 
+  const pastTimeWarning = getPastDeliveryTimeWarning(draft, options?.referenceDate || new Date());
+  if (pastTimeWarning) {
+    footers.push(pastTimeWarning);
+  }
+
   if (draft.status === 'submitted' && draft.opsOrderId) {
     footers.push(`✅ Đã tạo OPS: ${draft.opsOrderId}`);
   }
@@ -865,6 +1076,9 @@ export function validateOrderAgainstRules(draft, rules = DEFAULT_OPS_ORDER_RULES
     : ORDER_SOURCE_VALUES;
   if (f.orderSource && !allowedSources.includes(f.orderSource)) {
     ruleErrors.push(`Nguồn đơn "${f.orderSource}" chưa khớp danh sách OPS (${allowedSources.join(', ')}).`);
+  }
+  if (f.time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(f.time).trim())) {
+    ruleErrors.push(`Giờ nhận "${f.time}" chưa đúng định dạng HH:MM.`);
   }
 
   // Deposit rules (minimum 50% calculated strictly on flowerTotal, excluding accessories & ship; exact 50% passes)
@@ -1034,7 +1248,7 @@ function cmdCancel(drafts, _args) {
   return { reply: `Đã hủy đơn nháp #${id.slice(-6)}.`, drafts: next };
 }
 
-function cmdConfirm(drafts, _args, rules = DEFAULT_OPS_ORDER_RULES) {
+function cmdConfirm(drafts, _args, rules = DEFAULT_OPS_ORDER_RULES, options = {}) {
   const draft = activeDraft(drafts);
   if (!draft) return { reply: 'Chưa có đơn nháp đang chọn. Dùng /new.', drafts };
   if (draft.status === 'submitted') return { reply: '⚠️ Đơn này đã được tạo trong OPS rồi.', drafts };
@@ -1042,19 +1256,19 @@ function cmdConfirm(drafts, _args, rules = DEFAULT_OPS_ORDER_RULES) {
   const f = draft.fields || {};
   if (f.paymentState === 'fullpaid' && (!draft.draftBillRefs || draft.draftBillRefs.length === 0)) {
     return {
-      reply: '⚠️ Đơn ở trạng thái Đã thanh toán toàn bộ (Fullpaid) nhưng chưa có ảnh bill. Gửi ảnh kèm chữ "bill" trước khi xác nhận tạo đơn.\n\n' + draftSummary(draft, rules),
+      reply: '⚠️ Đơn ở trạng thái Đã thanh toán toàn bộ (Fullpaid) nhưng chưa có ảnh bill. Gửi ảnh kèm chữ "bill" trước khi xác nhận tạo đơn.\n\n' + draftSummary(draft, rules, options),
       drafts
     };
   }
   const validation = validateOrderAgainstRules(draft, rules);
   if (validation.unsupportedRules.length > 0) {
     return {
-      reply: `⚠️ OPS có quy tắc mới bot chưa hỗ trợ (${validation.unsupportedRules.join(', ')}). Đơn nháp vẫn được giữ nguyên.\n\n${draftSummary(draft, rules)}`,
+      reply: `⚠️ OPS có quy tắc mới bot chưa hỗ trợ (${validation.unsupportedRules.join(', ')}). Đơn nháp vẫn được giữ nguyên.\n\n${draftSummary(draft, rules, options)}`,
       drafts
     };
   }
   if (!validation.ok) {
-    return { reply: `⚠️ Chưa đủ dữ liệu hoặc còn thông tin chưa rõ ràng:\n\n${draftSummary(draft, rules)}`, drafts };
+    return { reply: `⚠️ Chưa đủ dữ liệu hoặc còn thông tin chưa rõ ràng:\n\n${draftSummary(draft, rules, options)}`, drafts };
   }
   // requestId is set once and kept fixed across all retries — idempotency key for mee_ops_lookup.
   const reqId = draft.requestId || randomUUID();
@@ -1087,10 +1301,15 @@ const FORBIDDEN_FIELD_PATTERNS = [
 ];
 
 export function extractNaturalMessage(text, currentDraft = {}, referenceDate = new Date()) {
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
   const fields = {};
   const uncertainFields = {};
   const existingFields = currentDraft.fields || {};
+
+  const timeCandidates = [];
+  const dateCandidates = [];
+  const houseNumberHMatches = [];
+  let hasAddressTimeOverlap = false;
 
   const FLOWER_PATTERN = /\b(ly|li|lily|hong|cuc|tulip|hoa\s*lan|lan\s*ho\s*diep|huong\s*duong|baby|cam\s*tu\s*cau|mau\s*don|hoa|bo\s*hoa|gio\s*hoa|ke\s*hoa|lang\s*hoa|nhuom\s*vien|tone)\b/i;
 
@@ -1126,31 +1345,41 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
       }
     }
 
-    // 2. Date and Time detection
+    // 2. Date and Time detection (house-number-H spans are masked so "13H-14H Hưng Phú..." stays in address)
     // A "Name + phone" line (e.g. "Mai + 0909111222") is never a date even when the name is "Mai" (= tomorrow).
     const vnPhoneRegex = /(?<!\d)(?:\+84[\s.\-]*|0)[2-9](?:[\s.\-]*\d){8,9}(?!\d)/;
     const hasPhoneOnLine = vnPhoneRegex.test(cleanLine);
     const isNamePhoneLine = /^[A-ZÀ-Ỹa-zà-ỹ\s]{1,40}\s*[+\-/|,;:&]?\s*(?:\+84[\s.\-]*|0)[2-9](?:[\s.\-]*\d){8,9}$/.test(cleanLine);
-    const hasDate = !isNamePhoneLine && (/\b(ngay|\d{1,2}[/-]\d{1,2}|hom\s*nay|ngay\s*mai|sang\s*mai|trua\s*mai|chieu\s*mai|toi\s*mai|giao\s*mai|lay\s*mai|nhan\s*mai|ngay\s*mot)\b/.test(normLine) || /^mai(?:\b|$)/.test(normLine));
-    const hasTime = !isNamePhoneLine && /\b(?:\d{1,2}h(?:\d{2})?|\d{1,2}:\d{2}|buoi\s*sang|sang\s*mai|sang\s*nay|sang\s*som|\d{1,2}h\s*sang|buoi\s*chieu|chieu\s*mai|chieu\s*nay|\d{1,2}h\s*chieu|buoi\s*toi|toi\s*nay|toi\s*mai|\d{1,2}h\s*toi)\b/i.test(normLine);
+    const houseSpans = isNamePhoneLine ? [] : findHouseNumberHSpans(cleanLine);
+    if (houseSpans.length) {
+      houseNumberHMatches.push(...houseSpans);
+    }
+    const maskedLine = houseSpans.length ? maskHouseNumberHSpans(cleanLine) : cleanLine;
+    const normMasked = maskedLine.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+    const lineHasAddressContext = ADDRESS_CONTEXT_RE.test(normLine) || houseSpans.length > 0;
+
+    const hasDate = !isNamePhoneLine && (/\b(ngay|\d{1,2}[/-]\d{1,2}|hom\s*nay|ngay\s*mai|sang\s*mai|trua\s*mai|chieu\s*mai|toi\s*mai|giao\s*mai|lay\s*mai|nhan\s*mai|ngay\s*mot)\b/.test(normMasked) || /^mai(?:\b|$)/.test(normMasked));
+    const lineTimeCandidates = isNamePhoneLine ? [] : extractTimeCandidates(cleanLine, { maskHouseNumbers: true });
+    const hasTime = lineTimeCandidates.length > 0;
+    if (hasTime && lineHasAddressContext) {
+      hasAddressTimeOverlap = true;
+    }
+
     if (hasDate || hasTime) {
       if (hasDate) {
-        const smartDate = parseSmartDate(cleanLine, referenceDate);
-        if (smartDate.isUncertain) {
-          uncertainFields.date = smartDate.reason;
-        } else if (smartDate.value) {
-          fields.date = smartDate.value;
-        }
+        const smartDate = parseSmartDate(maskedLine, referenceDate);
+        dateCandidates.push({ ...smartDate, line: cleanLine });
       }
       if (hasTime) {
-        const smartTime = parseSmartTime(cleanLine);
-        if (smartTime.isUncertain) {
-          uncertainFields.time = smartTime.reason;
-        } else if (smartTime.value) {
-          fields.time = smartTime.value;
+        for (const cand of lineTimeCandidates) {
+          timeCandidates.push({ ...cand, hasDateOnLine: hasDate, line: cleanLine });
         }
       }
-      if (!hasPhoneOnLine && !FLOWER_PATTERN.test(normLine) && !/\b(dia\s*chi|dc|ship|book|lay|ghe|tan\s*noi)\b/.test(normLine)) {
+      const shouldFallThroughToAddress =
+        houseSpans.length > 0 ||
+        /(?:^|[\s,;])(?:dia\s*chi|dc|d\/c|so\s*nha|giao\s*(?:den|tai)|tai\s+\d)/i.test(normLine) ||
+        (!hasDate && ADDRESS_CONTEXT_RE.test(normLine));
+      if (!hasPhoneOnLine && !FLOWER_PATTERN.test(normLine) && !shouldFallThroughToAddress && !/\b(dia\s*chi|dc|ship|book|lay|ghe|tan\s*noi)\b/.test(normLine)) {
         continue;
       }
     }
@@ -1265,10 +1494,37 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
         continue;
       }
     }
-    if (/\b(duong|phuong|quan|p\.|q\.|tp\.|hcm|quan\s*\d+|phuong\s*\d+|ap|xa|huyen|tinh)\b/i.test(normLine) || /^\d+[\w/]*\s+[A-ZÀ-Ỹa-zà-ỹ]/.test(cleanLine)) {
-      if (!FLOWER_PATTERN.test(normLine) && !/\b(bank|ck|fullpaid|coc)\b/.test(normLine)) {
-        fields.address = cleanLine.replace(/,\s*(?:sdt|phone|so\s*dien\s*thoai|sđt)?\s*[:=-]?\s*0\d{9,10}.*$/i, '').trim();
+    const mAtAddr = !mAddr && ADDRESS_CONTEXT_RE.test(normLine)
+      ? cleanLine.match(/(?:^|[\s,;])t[aạ]i\s+(\d+[\w/-]*\s+.+)$/i)
+      : null;
+    if (mAtAddr) {
+      let addr = mAtAddr[1].replace(/,\s*(?:sdt|phone|so\s*dien\s*thoai|sđt)?\s*[:=-]?\s*0\d{9,10}.*$/i, '').trim();
+      addr = addr.replace(/\b(?:sdt|phone|so\s*dien\s*thoai|sđt)\s*[:=-]?\s*0\d{9,10}.*$/i, '').trim();
+      if (addr) {
+        fields.address = addr;
         continue;
+      }
+    }
+    if (ADDRESS_CONTEXT_RE.test(normLine) || /^\d+[\w/-]*\s+[A-ZÀ-Ỹa-zà-ỹ]/.test(cleanLine)) {
+      if (!FLOWER_PATTERN.test(normLine) && !/\b(bank|ck|fullpaid|coc)\b/.test(normLine)) {
+        let addr = cleanLine.replace(/,\s*(?:sdt|phone|so\s*dien\s*thoai|sđt)?\s*[:=-]?\s*0\d{9,10}.*$/i, '').trim();
+        const commaIdx = addr.indexOf(',');
+        if (commaIdx > 0) {
+          const head = addr.slice(0, commaIdx).trim();
+          const tail = addr.slice(commaIdx + 1).trim();
+          if (
+            tail &&
+            findHouseNumberHSpans(head).length === 0 &&
+            extractTimeCandidates(head, { maskHouseNumbers: true }).length > 0 &&
+            !ADDRESS_CONTEXT_RE.test(normalizeTextAscii(head))
+          ) {
+            addr = tail;
+          }
+        }
+        if (addr) {
+          fields.address = addr;
+          continue;
+        }
       }
     }
 
@@ -1350,7 +1606,55 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
     }
   }
 
-  return { fields, uncertainFields };
+  // Post-loop contextual date & time resolution (prevents later lines or ranges from silently overwriting)
+  const validDates = [...new Set(dateCandidates.filter(d => !d.isUncertain && d.value).map(d => d.value))];
+  const uncertainDates = dateCandidates.filter(d => d.isUncertain && d.reason);
+  let hasDateConflict = false;
+  if (validDates.length >= 2) {
+    hasDateConflict = true;
+    uncertainFields.date = `Tin nhắn có nhiều ngày nhận khác nhau (${validDates.map(formatDateVNDisplay).join(' và ')}). Bạn muốn chốt ngày nhận nào?`;
+  } else if (validDates.length === 1) {
+    fields.date = validDates[0];
+  } else if (uncertainDates.length > 0) {
+    uncertainFields.date = uncertainDates[0].reason;
+  }
+
+  const exactTimes = [...new Set(timeCandidates.filter(c => c.kind === 'exact').map(c => c.value))];
+  const windows = timeCandidates.filter(c => c.kind === 'window');
+  const ambiguousTimes = timeCandidates.filter(c => c.kind === 'ambiguous');
+  let hasTimeWindow = false;
+  let hasTimeConflict = false;
+  let timeWindow = null;
+
+  if (windows.length > 0 && exactTimes.length === 0) {
+    hasTimeWindow = true;
+    timeWindow = { start: windows[0].start, end: windows[0].end, raw: windows[0].raw };
+    uncertainFields.time = `Tin nhắn có khung giờ giao ${windows[0].start}–${windows[0].end} (OPS chỉ lưu 1 mốc giờ). Bạn muốn chốt mốc giờ nào (ví dụ: ${windows[0].start} hay ${windows[0].end})?`;
+  } else if (exactTimes.length >= 2 || (windows.length > 0 && exactTimes.length >= 1)) {
+    hasTimeConflict = true;
+    const labels = [...new Set([...exactTimes, ...windows.map(w => `${w.start}–${w.end}`)])];
+    uncertainFields.time = `Tin nhắn có nhiều mốc giờ nhận khác nhau (${labels.join(' và ')}). Bạn muốn chốt giờ nhận nào?`;
+  } else if (exactTimes.length === 1) {
+    fields.time = exactTimes[0];
+  } else if (ambiguousTimes.length > 0) {
+    uncertainFields.time = `Chưa xác định được giờ nhận cụ thể ("${ambiguousTimes[0].raw}"). Bạn muốn chốt mấy giờ (ví dụ: 10:00 hoặc 14:30)?`;
+  }
+
+  return {
+    fields,
+    uncertainFields,
+    analysis: {
+      timeCandidates,
+      dateCandidates,
+      houseNumberHMatches,
+      hasHouseNumberH: houseNumberHMatches.length > 0,
+      hasTimeWindow,
+      hasTimeConflict,
+      hasDateConflict,
+      hasAddressTimeOverlap,
+      timeWindow
+    }
+  };
 }
 
 function applyFieldLine(draft, line, referenceDate) {
@@ -1362,14 +1666,15 @@ function applyFieldLine(draft, line, referenceDate) {
     rawKey = cleanLine.slice(0, sep).trim();
     rawVal = cleanLine.slice(sep + 1).trim();
   } else {
-    // Support explicit edit syntax without colon, e.g. "đổi giờ thành 15h", "sửa giá sang 450k", "sửa mẫu hoa thành Bó tulip trắng"
-    const mEdit = cleanLine.match(/^(?:sửa|đổi|chỉnh|cập\s*nhật|thay\s*đổi)\s+(.+?)\s+(?:lại\s+thành|thành|sang|lại\s+là|là)\s+(.+)$/i);
+    // Support explicit edit syntax without colon, e.g. "đổi giờ thành 15h", "đổi giờ nhận sang 11h", "chốt giờ nhận 13h"
+    const mEdit = cleanLine.match(/^(?:sửa|đổi|chỉnh|cập\s*nhật|thay\s*đổi|chốt|chọn)\s+(.+?)\s+(?:lại\s+thành|thành|sang|lại\s+là|là|vào\s*lúc|vào|lúc)\s+(.+)$/i)
+      || cleanLine.match(/^(?:chốt|chọn)\s+(giờ(?:\s*nhận)?|ngày(?:\s*nhận)?)\s+(.+)$/i);
     if (!mEdit) return null;
     rawKey = mEdit[1].trim();
     rawVal = mEdit[2].trim();
   }
   // Strip optional leading edit verb from key (e.g. "sửa giờ: 15h" -> "giờ")
-  rawKey = rawKey.replace(/^(?:sửa|đổi|chỉnh|cập\s*nhật|thay\s*đổi)\s+/i, '').trim();
+  rawKey = rawKey.replace(/^(?:sửa|đổi|chỉnh|cập\s*nhật|thay\s*đổi|chốt|chọn)\s+/i, '').trim();
   if (!rawKey || !rawVal) return null;
   if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFD]/.test(rawVal)) {
     return { warning: '⚠️ Dữ liệu vừa nhập chứa ký tự điều khiển không hợp lệ — đã chặn để bảo toàn đơn nháp.' };
@@ -1453,6 +1758,11 @@ function applyFieldLine(draft, line, referenceDate) {
     if (smartTime.isUncertain) {
       isUncertain = true;
       reason = smartTime.reason;
+      extra = {
+        isTimeWindow: Boolean(smartTime.isTimeWindow),
+        isConflict: Boolean(smartTime.isConflict),
+        timeWindow: smartTime.timeWindow || null
+      };
     }
   } else if (field === 'cardQty' || field === 'bannerQty') {
     const n = parseInt(rawVal, 10);
@@ -1552,6 +1862,12 @@ function groupFieldLines(text, draft, referenceDate) {
   return lines;
 }
 
+const CARD_BANNER_NOTE_FIELDS = new Set([
+  'card', 'cardText', 'banner', 'bannerText', 'note', 'tagNoteFree', 'charmText', 'paperText'
+]);
+
+const NATURAL_NOTE_LINE_RE = /^(?:[-*•]\s*)?(?:(?:in|ghi|kèm|kem|thêm|them)\s+)?(?:tag(?:\s*note)?(?:\s*(?:free|miễn\s*phí|mien\s*phi))?|lưu\s*ý|luu\s*y|khách\s*dặn|khach\s*dan|dặn\s*dò|dan\s*do|lời\s*dặn|loi\s*dan|note\s*(?:khách|khach|đơn|don)|ghi\s*chú|ghi\s*chu)\b/i;
+
 function applyFields(draft, text, options = {}) {
   const lines = groupFieldLines(text, draft, options.referenceDate);
   const changes = [];
@@ -1559,12 +1875,21 @@ function applyFields(draft, text, options = {}) {
   const uncertain = { ...(draft.uncertainFields || {}) };
   const newFields = { ...(draft.fields || {}) };
   const unparsedLines = [];
+  const nonCardLines = [];
+  const structuredTimes = [];
+  const structuredDates = [];
+  let hasStructuredTimeWindow = false;
+  let hasStructuredTimeConflict = false;
+  let structuredTimeWindow = null;
 
   // Structured entries take precedence over fields inferred from free-form lines.
   for (const line of lines) {
     const result = applyFieldLine({ ...draft, fields: newFields }, line, options.referenceDate);
     if (!result) {
       unparsedLines.push(line);
+      if (!NATURAL_NOTE_LINE_RE.test(line.trim())) {
+        nonCardLines.push(line);
+      }
       continue;
     }
     if (result.warning) {
@@ -1572,8 +1897,21 @@ function applyFields(draft, text, options = {}) {
       continue;
     }
     const { field, value, isUncertain, reason, extra } = result;
+    if (!CARD_BANNER_NOTE_FIELDS.has(field)) {
+      nonCardLines.push(line);
+    }
     if (isUncertain) {
       uncertain[field] = reason;
+      if (field === 'time' && (extra?.isTimeWindow || extra?.isConflict)) {
+        delete newFields.time;
+        if (extra.isTimeWindow) {
+          hasStructuredTimeWindow = true;
+          structuredTimeWindow = extra.timeWindow || null;
+        }
+        if (extra.isConflict) {
+          hasStructuredTimeConflict = true;
+        }
+      }
       changes.push({ field, value, uncertain: true, reason });
     } else {
       delete uncertain[field];
@@ -1584,6 +1922,8 @@ function applyFields(draft, text, options = {}) {
         : value;
       newFields[field] = effectiveVal;
       changes.push({ field, value: effectiveVal });
+      if (field === 'time' && effectiveVal) structuredTimes.push(effectiveVal);
+      if (field === 'date' && effectiveVal) structuredDates.push(effectiveVal);
 
       if (extra) {
         if (extra.paymentState !== undefined) newFields.paymentState = extra.paymentState;
@@ -1626,10 +1966,56 @@ function applyFields(draft, text, options = {}) {
     }
   }
 
+  // Handle conflicting structured time/date lines in the same message
+  const distinctStructuredTimes = [...new Set(structuredTimes)];
+  if (distinctStructuredTimes.length >= 2) {
+    hasStructuredTimeConflict = true;
+    delete newFields.time;
+    uncertain.time = `Tin nhắn có nhiều mốc giờ nhận khác nhau (${distinctStructuredTimes.join(' và ')}). Bạn muốn chốt giờ nhận nào?`;
+    for (let i = changes.length - 1; i >= 0; i -= 1) {
+      if (changes[i].field === 'time') changes.splice(i, 1);
+    }
+    changes.push({ field: 'time', value: null, uncertain: true, reason: uncertain.time });
+  }
+  const distinctStructuredDates = [...new Set(structuredDates)];
+  let hasStructuredDateConflict = false;
+  if (distinctStructuredDates.length >= 2) {
+    hasStructuredDateConflict = true;
+    delete newFields.date;
+    uncertain.date = `Tin nhắn có nhiều ngày nhận khác nhau (${distinctStructuredDates.map(formatDateVNDisplay).join(' và ')}). Bạn muốn chốt ngày nhận nào?`;
+    for (let i = changes.length - 1; i >= 0; i -= 1) {
+      if (changes[i].field === 'date') changes.splice(i, 1);
+    }
+    changes.push({ field: 'date', value: null, uncertain: true, reason: uncertain.date });
+  }
+
   // 2. Second pass: Natural conversational parsing for unparsed or free-form text
+  let naturalAnalysis = null;
   if (unparsedLines.length) {
     const natural = extractNaturalMessage(unparsedLines.join('\n'), { ...draft, fields: newFields }, options.referenceDate);
+    naturalAnalysis = natural.analysis || null;
     for (const [k, v] of Object.entries(natural.fields || {})) {
+      // Cross-pass conflict detection when structured line AND natural line in the same message disagree on time/date
+      if (k === 'time' && distinctStructuredTimes.length === 1 && !hasStructuredTimeConflict && v && v !== distinctStructuredTimes[0]) {
+        hasStructuredTimeConflict = true;
+        delete newFields.time;
+        uncertain.time = `Tin nhắn có nhiều mốc giờ nhận khác nhau (${distinctStructuredTimes[0]} và ${v}). Bạn muốn chốt giờ nhận nào?`;
+        for (let i = changes.length - 1; i >= 0; i -= 1) {
+          if (changes[i].field === 'time') changes.splice(i, 1);
+        }
+        changes.push({ field: 'time', value: null, uncertain: true, reason: uncertain.time });
+        continue;
+      }
+      if (k === 'date' && distinctStructuredDates.length === 1 && !hasStructuredDateConflict && v && v !== distinctStructuredDates[0]) {
+        hasStructuredDateConflict = true;
+        delete newFields.date;
+        uncertain.date = `Tin nhắn có nhiều ngày nhận khác nhau (${formatDateVNDisplay(distinctStructuredDates[0])} và ${formatDateVNDisplay(v)}). Bạn muốn chốt ngày nhận nào?`;
+        for (let i = changes.length - 1; i >= 0; i -= 1) {
+          if (changes[i].field === 'date') changes.splice(i, 1);
+        }
+        changes.push({ field: 'date', value: null, uncertain: true, reason: uncertain.date });
+        continue;
+      }
       // Only apply if not already set by an explicit line in this pass
       if (!changes.some(c => c.field === k)) {
         newFields[k] = v;
@@ -1638,14 +2024,37 @@ function applyFields(draft, text, options = {}) {
       }
     }
     for (const [k, reason] of Object.entries(natural.uncertainFields || {})) {
+      if (k === 'time' && distinctStructuredTimes.length === 1 && !hasStructuredTimeConflict) {
+        hasStructuredTimeConflict = true;
+        delete newFields.time;
+        const winLabel = naturalAnalysis?.timeWindow ? `${naturalAnalysis.timeWindow.start}–${naturalAnalysis.timeWindow.end}` : 'khung giờ khác';
+        uncertain.time = `Tin nhắn có nhiều mốc giờ nhận khác nhau (${distinctStructuredTimes[0]} và ${winLabel}). Bạn muốn chốt giờ nhận nào?`;
+        for (let i = changes.length - 1; i >= 0; i -= 1) {
+          if (changes[i].field === 'time') changes.splice(i, 1);
+        }
+        changes.push({ field: 'time', value: null, uncertain: true, reason: uncertain.time });
+        continue;
+      }
       if (!changes.some(c => c.field === k && !c.uncertain)) {
+        if (k === 'time') delete newFields.time;
         uncertain[k] = reason;
         changes.push({ field: k, value: null, uncertain: true, reason });
       }
     }
   }
 
-  if (!changes.length && !warnings.length) return { draft, changes: [], warnings: [] };
+  const analysis = {
+    unparsedCount: unparsedLines.length,
+    hasHouseNumberH: Boolean(naturalAnalysis?.hasHouseNumberH),
+    hasTimeWindow: hasStructuredTimeWindow || Boolean(naturalAnalysis?.hasTimeWindow),
+    hasTimeConflict: hasStructuredTimeConflict || Boolean(naturalAnalysis?.hasTimeConflict),
+    hasDateConflict: hasStructuredDateConflict || Boolean(naturalAnalysis?.hasDateConflict),
+    hasAddressTimeOverlap: Boolean(naturalAnalysis?.hasAddressTimeOverlap),
+    timeWindow: structuredTimeWindow || naturalAnalysis?.timeWindow || null,
+    nonCardText: nonCardLines.join('\n')
+  };
+
+  if (!changes.length && !warnings.length) return { draft, changes: [], warnings: [], analysis };
 
   const effectiveRules = options?.rules || DEFAULT_OPS_ORDER_RULES;
   if (!newFields.sale) {
@@ -1712,7 +2121,111 @@ function applyFields(draft, text, options = {}) {
     history: updatedHistory,
     version: getDraftVersion(draft) + 1,
   };
-  return { draft: updatedDraft, changes, warnings };
+  return { draft: updatedDraft, changes, warnings, analysis };
+}
+
+function stripCardBannerNoteBlocks(text) {
+  const lines = groupFieldLines(String(text || ''), { fields: {} }, new Date());
+  return lines.filter(line => {
+    const trimmed = line.trim();
+    if (!trimmed) return false;
+    const sep = trimmed.indexOf(':');
+    if (sep >= 1) {
+      const key = trimmed.slice(0, sep).trim().replace(/^(?:[-*•]\s*)/, '');
+      const resolved = resolveField(key);
+      if (resolved && CARD_BANNER_NOTE_FIELDS.has(resolved)) return false;
+    }
+    if (NATURAL_NOTE_LINE_RE.test(trimmed)) return false;
+    return true;
+  }).join('\n');
+}
+
+/**
+ * Detect whether a message contains ambiguous or conflicting date/time/address signals
+ * (e.g. house-number-with-"H" alongside a delivery time, time windows, or multiple times/dates)
+ * so Gemini reviews the entire message even if deterministic regex already populated fields.
+ */
+export function detectDateTimeAddressAmbiguity(text, structured = null, afterDraft = null) {
+  const scanText = structured?.analysis?.nonCardText !== undefined
+    ? structured.analysis.nonCardText
+    : stripCardBannerNoteBlocks(text);
+  const reasons = [];
+  const suspectFields = new Set();
+
+  if (afterDraft?.uncertainFields?.time) {
+    reasons.push('uncertain_time');
+    suspectFields.add('time');
+  }
+  if (afterDraft?.uncertainFields?.date) {
+    reasons.push('uncertain_date');
+    suspectFields.add('date');
+  }
+  if (afterDraft?.uncertainFields?.address) {
+    reasons.push('uncertain_address');
+    suspectFields.add('address');
+  }
+
+  if (structured?.analysis?.hasTimeConflict) {
+    reasons.push('time_conflict');
+    suspectFields.add('time');
+    suspectFields.add('address');
+  }
+  if (structured?.analysis?.hasTimeWindow) {
+    reasons.push('time_window');
+    suspectFields.add('time');
+  }
+  if (structured?.analysis?.hasDateConflict) {
+    reasons.push('date_conflict');
+    suspectFields.add('date');
+    suspectFields.add('address');
+  }
+  if (structured?.analysis?.hasAddressTimeOverlap) {
+    reasons.push('address_time_overlap');
+    suspectFields.add('time');
+    suspectFields.add('address');
+  }
+
+  const scanLines = String(scanText || '').split('\n').map(l => l.trim()).filter(Boolean);
+  const allHouseHSpans = scanLines.flatMap(l => findHouseNumberHSpans(l));
+  const rawTimeTokens = String(scanText || '').match(/(?<![A-Za-zÀ-ỹ0-9/:])(?:\d{1,2}[hH](?:\d{2})?|\d{1,2}:\d{2})(?![A-Za-zÀ-ỹ0-9:])/g) || [];
+  const nonHouseTimeTokens = scanLines.flatMap(l => extractTimeCandidates(l, { maskHouseNumbers: true }));
+
+  if (allHouseHSpans.length > 0 && nonHouseTimeTokens.length > 0) {
+    reasons.push('house_h_with_time');
+    suspectFields.add('time');
+    suspectFields.add('address');
+  }
+
+  if (rawTimeTokens.length >= 2) {
+    const distinctRaw = new Set(rawTimeTokens.map(t => t.toLowerCase()));
+    const hasAddrCtx = ADDRESS_CONTEXT_RE.test(normalizeTextAscii(scanText));
+    if (hasAddrCtx || distinctRaw.size >= 2) {
+      reasons.push('multiple_time_tokens');
+      suspectFields.add('time');
+      if (hasAddrCtx) suspectFields.add('address');
+    }
+  }
+
+  const currentAddress = String(afterDraft?.fields?.address || '');
+  if (currentAddress && allHouseHSpans.some(span => !currentAddress.toLowerCase().includes(span.text.toLowerCase()))) {
+    reasons.push('house_h_missing_from_address');
+    suspectFields.add('address');
+    suspectFields.add('time');
+  }
+
+  const dateMatches = String(scanText || '').match(/\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b/g) || [];
+  const distinctDates = new Set(dateMatches.map(d => d.replace(/-/g, '/')));
+  if (distinctDates.size >= 2) {
+    reasons.push('multiple_date_tokens');
+    suspectFields.add('date');
+    suspectFields.add('address');
+  }
+
+  return {
+    needsAiReview: reasons.length > 0,
+    reasons: [...new Set(reasons)],
+    suspectFields
+  };
 }
 
 // ---------------------------------------------------------------------------

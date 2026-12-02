@@ -17,6 +17,11 @@ import {
   normalizeShipping,
   normalizeOrderSource,
   ORDER_SOURCE_VALUES,
+  parseSmartTime,
+  parseSmartDate,
+  findHouseNumberHSpans,
+  extractTimeCandidates,
+  detectDateTimeAddressAmbiguity,
   detectPromptInjection,
   isBillCaption,
   cmdNew,
@@ -73,6 +78,7 @@ import { callCreateOrder, syncOrderPaymentToOps, fetchOpsOrderRules, getCachedOp
 import {
   extractFieldsWithGeminiDetailed,
   sanitizeAiFields,
+  isEvidenceGroundedInText,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_TIMEOUT_MS
 } from './gemini.mjs';
@@ -378,12 +384,20 @@ const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   "'": '&#39;'
 }[char]));
 
+function resolveReferenceDate(env) {
+  if (env?.NOW_ISO) {
+    const parsed = new Date(env.NOW_ISO);
+    if (Number.isFinite(parsed.getTime())) return parsed;
+  }
+  return new Date();
+}
+
 /**
  * Render `draftSummary()` as clean Telegram HTML with bold header and field labels
  * (minimal icons, zero raw markdown asterisks, full HTML escaping).
  */
-export function formatDraftSummaryHtml(draft, rules = DEFAULT_OPS_ORDER_RULES) {
-  const plain = draftSummary(draft, rules);
+export function formatDraftSummaryHtml(draft, rules = DEFAULT_OPS_ORDER_RULES, options = {}) {
+  const plain = draftSummary(draft, rules, options);
   return plain.split('\n').map((line, idx) => {
     if (!line) return '';
     if (idx === 0 && line.startsWith('ĐƠN NHÁP #')) {
@@ -1772,6 +1786,7 @@ export async function handleTelegramWebhook(request, rawEnv) {
   // F. Concurrency Lock & Draft Processing
   const executeProcess = async () => {
     let drafts = env.DB ? await loadDrafts(env.DB, userId) : {};
+    const referenceDate = resolveReferenceDate(env);
 
     // 0. Inline button callback_query handler (serialized under the exact same per-user D1 lock)
     if (isCallback) {
@@ -1805,7 +1820,7 @@ export async function handleTelegramWebhook(request, rawEnv) {
         );
         return;
       }
-      const decision = classifyIncomingPhotoDraft(drafts, caption, isBill);
+      const decision = classifyIncomingPhotoDraft(drafts, caption, isBill, { referenceDate });
 
       if (decision.action === 'reject_no_draft') {
         await replyTg(env, chatId, '⚠️ Chưa có đơn nháp nào đang chọn. Gửi ảnh mẫu kèm chú thích đơn hàng hoặc gõ /new để tạo đơn mới.');
@@ -1981,21 +1996,25 @@ export async function handleTelegramWebhook(request, rawEnv) {
         let aiNotice = null;
         const opsRules = getCachedOpsOrderRules(env.OPS_API_URL || 'https://meehoasg-ops-staging.meehoasg.workers.dev/api-core', env.OPS_TOKEN || '');
         if (caption && !isBill) {
+          const prevDraftSnapshot = drafts[drafts.__active];
           const mergedRes = await mergeAiFallback(
-            drafts[drafts.__active],
+            prevDraftSnapshot,
             caption,
-            applyFields(drafts[drafts.__active], caption, { rules: opsRules }),
+            applyFields(prevDraftSnapshot, caption, { rules: opsRules, referenceDate }),
             env,
             opsRules,
-            userId
+            userId,
+            { referenceDate }
           );
           const { draft: updatedDraft, changes, warnings } = mergedRes;
           aiNotice = mergedRes.aiNotice || null;
+          const uncertainChanged = JSON.stringify(updatedDraft?.uncertainFields || {}) !== JSON.stringify(prevDraftSnapshot?.uncertainFields || {});
           if (changes && changes.length > 0) {
             drafts[drafts.__active] = updatedDraft;
             captionApplied = true;
-          } else if (aiNotice && updatedDraft) {
+          } else if (updatedDraft && (aiNotice || uncertainChanged)) {
             drafts[drafts.__active] = updatedDraft;
+            if (uncertainChanged) captionApplied = true;
           }
           if (warnings?.length) {
             extraWarnings += `\n${warnings.join('\n')}`;
@@ -2021,7 +2040,7 @@ export async function handleTelegramWebhook(request, rawEnv) {
           await replyTg(
             env,
             chatId,
-            `${html(switchNote)}${noticeBlock}${warnBlock}${formatDraftSummaryHtml(newDraft, opsRules)}`,
+            `${html(switchNote)}${noticeBlock}${warnBlock}${formatDraftSummaryHtml(newDraft, opsRules, { referenceDate })}`,
             'HTML',
             { replyMarkup: buildDraftReplyMarkup(newDraft, opsRules) }
           );
@@ -2035,7 +2054,7 @@ export async function handleTelegramWebhook(request, rawEnv) {
           await replyTg(
             env,
             chatId,
-            `${topPrefix}${formatDraftSummaryHtml(updatedNow, opsRules)}`,
+            `${topPrefix}${formatDraftSummaryHtml(updatedNow, opsRules, { referenceDate })}`,
             'HTML',
             { replyMarkup: buildDraftReplyMarkup(updatedNow, opsRules) }
           );
@@ -2111,7 +2130,7 @@ export async function handleTelegramWebhook(request, rawEnv) {
         if (env.DB) await saveDrafts(env.DB, userId, drafts);
         const selected = activeDraft(drafts);
         if (selected) {
-          await replyTg(env, chatId, formatDraftSummaryHtml(selected, opsRules), 'HTML', {
+          await replyTg(env, chatId, formatDraftSummaryHtml(selected, opsRules, { referenceDate }), 'HTML', {
             replyMarkup: buildDraftReplyMarkup(selected, opsRules)
           });
         } else {
@@ -2122,7 +2141,7 @@ export async function handleTelegramWebhook(request, rawEnv) {
         const res = cmdShow(drafts, arg, opsRules);
         const shownDraft = activeDraft(drafts);
         if (shownDraft) {
-          await replyTg(env, chatId, formatDraftSummaryHtml(shownDraft, opsRules), 'HTML', {
+          await replyTg(env, chatId, formatDraftSummaryHtml(shownDraft, opsRules, { referenceDate }), 'HTML', {
             replyMarkup: buildDraftReplyMarkup(shownDraft, opsRules)
           });
         } else {
@@ -2174,10 +2193,11 @@ export async function handleTelegramWebhook(request, rawEnv) {
     const mergedText = await mergeAiFallback(
       draft,
       rawText,
-      applyFields(draft, rawText, { rules: opsRules }),
+      applyFields(draft, rawText, { rules: opsRules, referenceDate }),
       env,
       opsRules,
-      userId
+      userId,
+      { referenceDate }
     );
     let updated = mergedText.draft;
     let changes = mergedText.changes;
@@ -2192,8 +2212,10 @@ export async function handleTelegramWebhook(request, rawEnv) {
         return;
       }
       // Re-apply only non-conflicting changes
-      const filteredLines = changes.map(c => `${c.field}: ${c.value}`).join('\n');
-      const filteredApplied = applyFields(draft, filteredLines, { rules: opsRules });
+      const filteredLines = changes.filter(c => !c.uncertain).map(c => `${c.field}: ${c.value}`).join('\n');
+      const filteredApplied = filteredLines
+        ? applyFields(draft, filteredLines, { rules: opsRules, referenceDate })
+        : { draft, changes: [] };
       updated = filteredApplied.draft;
       changes = filteredApplied.changes;
     }
@@ -2212,7 +2234,7 @@ export async function handleTelegramWebhook(request, rawEnv) {
       await replyTg(
         env,
         chatId,
-        `${warnMsg}${aiMsg}${formatDraftSummaryHtml(updated, opsRules)}`,
+        `${warnMsg}${aiMsg}${formatDraftSummaryHtml(updated, opsRules, { referenceDate })}`,
         'HTML',
         { replyMarkup: buildDraftReplyMarkup(updated, opsRules) }
       );
@@ -2224,7 +2246,7 @@ export async function handleTelegramWebhook(request, rawEnv) {
       }
       drafts = { ...drafts, [draft.id]: updated };
       if (env.DB) await saveDrafts(env.DB, userId, drafts);
-      await replyTg(env, chatId, `${html(aiNotice)}\n\n${formatDraftSummaryHtml(updated, opsRules)}`, 'HTML', {
+      await replyTg(env, chatId, `${html(aiNotice)}\n\n${formatDraftSummaryHtml(updated, opsRules, { referenceDate })}`, 'HTML', {
         replyMarkup: buildDraftReplyMarkup(updated, opsRules)
       });
     } else {
@@ -2324,9 +2346,32 @@ function mergePendingAiText(existingText, nextText) {
   return `${prev}\n${next}`.slice(-4000);
 }
 
+function quoteOverlapsHouseNumberHInText(quote, sourceText) {
+  const cleanQ = String(quote || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!cleanQ) return false;
+  const nonHouseTimes = extractTimeCandidates(quote, { maskHouseNumbers: true });
+  if (nonHouseTimes.length > 0) return false;
+  if (findHouseNumberHSpans(quote).length > 0) return true;
+  const lines = String(sourceText || '').split('\n');
+  for (const line of lines) {
+    const spans = findHouseNumberHSpans(line);
+    if (!spans.length) continue;
+    const lowerLine = line.toLowerCase();
+    let idx = lowerLine.indexOf(cleanQ);
+    while (idx !== -1) {
+      const qEnd = idx + cleanQ.length;
+      if (spans.some(sp => idx < sp.end && qEnd > sp.start)) return true;
+      idx = lowerLine.indexOf(cleanQ, idx + 1);
+    }
+  }
+  return false;
+}
+
 /**
  * Run Gemini AI fallback on top of the deterministic parser for photo captions, text, and /reparse.
  * - Preserves all previously confirmed fields unless explicit edit intent is active (and not disabled via preserveExisting).
+ * - Re-evaluates whole message with Gemini whenever date/time/address ambiguity or conflict exists,
+ *   verifying Gemini's verbatim `evidence` against the source message before accepting or overriding fields.
  * - When AI fails after retries/budget, preserves pendingAiText + lastAiError on the draft and returns an actionable aiNotice.
  */
 export async function mergeAiFallback(baseDraft, text, structured, env, opsRules, userId = null, options = {}) {
@@ -2334,12 +2379,26 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
   if (!env?.GEMINI_API_KEY || !text || String(text).trim().length < 5) {
     return { ...result, aiNotice: null, aiResult: null };
   }
+  const referenceDate = options?.referenceDate || resolveReferenceDate(env);
   const after = result.draft || baseDraft;
   const preserveExisting = Boolean(options?.preserveExisting);
   const explicitEdit = !preserveExisting && hasExplicitEditIntent(text);
   const stillMissing = AI_FILLABLE_FIELDS.filter(f => isBlankField(after?.fields?.[f]));
-  if (result.changes?.length && stillMissing.length === 0 && !explicitEdit) {
-    return { ...result, aiNotice: null, aiResult: null };
+  const ambiguity = detectDateTimeAddressAmbiguity(text, result, after);
+
+  if (!ambiguity.needsAiReview) {
+    if (result.changes?.length && stillMissing.length === 0 && !explicitEdit) {
+      return { ...result, aiNotice: null, aiResult: null };
+    }
+    const allLinesStructured = Boolean(
+      result.changes?.length > 0 &&
+      result.analysis &&
+      result.analysis.unparsedCount === 0 &&
+      !result.changes.some(c => c.uncertain)
+    );
+    if (allLinesStructured) {
+      return { ...result, aiNotice: null, aiResult: null };
+    }
   }
 
   let aiRes = null;
@@ -2385,7 +2444,10 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
       error: aiRes.ok ? null : (aiRes.error || null),
       corruptedFields: aiRes.corruptedFields || [],
       attempts: aiRes.attempts || [],
-      fields: aiRes.ok ? aiRes.fields : null
+      fields: aiRes.ok ? aiRes.fields : null,
+      evidence: aiRes.ok ? (aiRes.evidence || null) : null,
+      timeStatus: aiRes.ok ? (aiRes.timeStatus || null) : null,
+      timeWindow: aiRes.ok ? (aiRes.timeWindow || null) : null
     });
   }
 
@@ -2415,9 +2477,16 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
     const preservedPending = preserveExisting
       ? String(text)
       : mergePendingAiText(after?.pendingAiText, text);
+    let nextUncertain = after?.uncertainFields ? { ...after.uncertainFields } : {};
+    let nextFields = after?.fields ? { ...after.fields } : {};
+    if (ambiguity.suspectFields.has('time') && !nextFields.time && !nextUncertain.time) {
+      nextUncertain.time = 'Chưa xác định được giờ nhận rõ ràng. Bạn muốn chốt mấy giờ?';
+    }
     const failedDraft = after
       ? {
           ...after,
+          fields: nextFields,
+          uncertainFields: nextUncertain,
           pendingAiText: preservedPending,
           lastAiError: {
             status: aiRes?.status ?? null,
@@ -2428,7 +2497,7 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
           }
         }
       : after;
-    const shouldNotify = Boolean(options?.forceNotifyOnAiError) || stillMissing.length > 0 || !(result.changes?.length);
+    const shouldNotify = Boolean(options?.forceNotifyOnAiError) || stillMissing.length > 0 || !(result.changes?.length) || ambiguity.needsAiReview;
     return {
       draft: failedDraft,
       changes: result.changes || [],
@@ -2438,16 +2507,38 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
     };
   }
 
-  // AI succeeded: clear any stale pendingAiText / lastAiError markers
+  // AI succeeded: clear any stale pendingAiText / lastAiError markers only if present
   const clearAiPending = d => {
     if (!d) return d;
+    if (d.pendingAiText === undefined && d.lastAiError === undefined) return d;
     const nextD = { ...d };
     delete nextD.pendingAiText;
     delete nextD.lastAiError;
     return nextD;
   };
 
-  if (!aiExtracted || !Object.keys(aiExtracted).length) {
+  const aiEvidence = aiRes.evidence || null;
+  const aiTimeStatus = aiRes.timeStatus || null;
+  const aiTimeWindow = aiRes.timeWindow || null;
+
+  let forceUncertainTimeReason = null;
+  if (aiTimeStatus && ['window', 'conflict', 'ambiguous'].includes(aiTimeStatus)) {
+    const timeQuote = aiEvidence?.time || null;
+    const hasGroundedTimeQuote = timeQuote && isEvidenceGroundedInText(timeQuote, text) && !quoteOverlapsHouseNumberHInText(timeQuote, text);
+    const hasGroundedWindowFallback = !timeQuote && aiTimeStatus === 'window' && result.analysis?.hasTimeWindow;
+    if (hasGroundedTimeQuote || hasGroundedWindowFallback) {
+      if (aiTimeStatus === 'window') {
+        const winLabel = aiTimeWindow || (result.analysis?.timeWindow ? `${result.analysis.timeWindow.start}–${result.analysis.timeWindow.end}` : timeQuote);
+        forceUncertainTimeReason = `Tin nhắn có khung giờ giao ${winLabel} (OPS chỉ lưu 1 mốc giờ). Bạn muốn chốt mốc giờ nào?`;
+      } else if (aiTimeStatus === 'conflict') {
+        forceUncertainTimeReason = `Tin nhắn có nhiều mốc giờ nhận khác nhau (${timeQuote}). Bạn muốn chốt giờ nhận nào?`;
+      } else {
+        forceUncertainTimeReason = `Chưa xác định được giờ nhận cụ thể ("${timeQuote}"). Bạn muốn chốt mấy giờ?`;
+      }
+    }
+  }
+
+  if ((!aiExtracted || !Object.keys(aiExtracted).length) && !forceUncertainTimeReason) {
     return {
       draft: clearAiPending(after),
       changes: result.changes || [],
@@ -2461,33 +2552,184 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
   const allowAiCard = textExplicitlyRequestsPaidCard(text);
   const existingNoteNorm = String(after?.fields?.note || '').toLowerCase().trim();
   const existingTagNorm = String(after?.fields?.tagNoteFree || '').toLowerCase().trim();
-  const lines = Object.entries(aiExtracted)
-    .filter(([k, v]) => {
-      if (touched.has(k)) return false;
-      if (k === 'customer' && isShippingLikeName(v)) return false;
-      if (k === 'orderSource') {
-        const normSrc = normalizeOrderSource(v, { allowShopTiemAlias: true });
-        if (!ORDER_SOURCE_VALUES.includes(normSrc)) return false;
-      }
-      if ((k === 'cardText' || k === 'cardQty') && !allowAiCard) return false;
-      if (k === 'cardText') {
-        const candNorm = String(v || '').toLowerCase().trim();
-        if (candNorm && ((existingTagNorm && existingTagNorm.includes(candNorm)) || (existingNoteNorm && existingNoteNorm.includes(candNorm)))) {
-          return false;
+
+  const verifyFieldWithEvidence = (field, value) => {
+    const quote = aiEvidence?.[field] || null;
+    const isDateTimeAddr = field === 'date' || field === 'time' || field === 'address';
+    const isStrictAmbiguity = ambiguity.reasons.some(r => r !== 'address_time_overlap');
+    const isOverrideOrResolve = touched.has(field) || !isBlankField(after?.fields?.[field]) || Boolean(after?.uncertainFields?.[field]);
+    const requireEvidence = isOverrideOrResolve || (isDateTimeAddr && (isStrictAmbiguity || Boolean(aiEvidence)));
+
+    if (quote && !isEvidenceGroundedInText(quote, text)) {
+      return { ok: false, reason: 'ungrounded_quote' };
+    }
+    if (requireEvidence && !quote) {
+      return { ok: false, reason: 'missing_evidence' };
+    }
+
+    if (quote) {
+      if (field === 'time') {
+        if (quoteOverlapsHouseNumberHInText(quote, text)) {
+          return { ok: false, reason: 'house_number_h_as_time' };
+        }
+        const parsedQuote = parseSmartTime(quote);
+        if (parsedQuote.isTimeWindow) {
+          return {
+            ok: false,
+            forceTimeStatus: 'window',
+            reason: parsedQuote.reason
+          };
+        }
+        if (parsedQuote.isConflict) {
+          return {
+            ok: false,
+            forceTimeStatus: 'conflict',
+            reason: parsedQuote.reason
+          };
+        }
+        const parsedValue = parseSmartTime(String(value));
+        if (!parsedQuote.isUncertain && parsedQuote.value && parsedValue.value && parsedQuote.value !== parsedValue.value) {
+          return { ok: false, reason: 'time_evidence_mismatch' };
+        }
+      } else if (field === 'date') {
+        const parsedQuote = parseSmartDate(quote, referenceDate);
+        const parsedValue = parseSmartDate(String(value), referenceDate);
+        if (!parsedQuote.isUncertain && parsedQuote.value && parsedValue.value && parsedQuote.value !== parsedValue.value) {
+          return { ok: false, reason: 'date_evidence_mismatch' };
+        }
+      } else if (field === 'address') {
+        const quoteHouseSpans = findHouseNumberHSpans(quote);
+        const valLower = String(value || '').toLowerCase();
+        if (quoteHouseSpans.some(sp => !valLower.includes(sp.text.toLowerCase()))) {
+          return { ok: false, reason: 'address_dropped_house_h' };
         }
       }
-      if (isBlankField(after?.fields?.[k])) return true;
-      return explicitEdit && k !== 'customer';
-    })
-    .map(([k, v]) => {
-      const valStr = k === 'orderSource'
-        ? normalizeOrderSource(v, { allowShopTiemAlias: true })
-        : String(v).replace(/[\r\n]+/g, ' ').trim();
-      return `${k}: ${valStr}`;
-    });
-  if (!lines.length) {
+    }
+
+    return { ok: true, grounded: Boolean(quote) };
+  };
+
+  const normalizeComparable = (field, rawVal) => {
+    const s = String(rawVal || '').replace(/[\r\n]+/g, ' ').trim();
+    if (!s) return '';
+    if (field === 'time') {
+      const t = parseSmartTime(s);
+      return t.isUncertain ? s : t.value;
+    }
+    if (field === 'date') {
+      const d = parseSmartDate(s, referenceDate);
+      return d.value || s;
+    }
+    return s.toLowerCase().replace(/\s+/g, ' ');
+  };
+
+  // If deterministic parser already proved 2 conflicting non-house delivery times,
+  // only allow AI to resolve `time` if grounded `address` evidence actually absorbed one of the conflicting tokens.
+  const canAiResolveDeterministicTimeConflict = () => {
+    if (!result.analysis?.hasTimeConflict) return true;
+    const addrQuote = aiEvidence?.address || '';
+    if (!addrQuote || !isEvidenceGroundedInText(addrQuote, text)) return false;
+    return /\b\d{1,2}[hH](?:\d{2})?\b/.test(addrQuote);
+  };
+
+  const acceptedEntries = [];
+  const overriddenFields = new Set();
+  for (const [k, v] of Object.entries(aiExtracted || {})) {
+    if (k === 'customer' && isShippingLikeName(v)) continue;
+    if (k === 'orderSource') {
+      const normSrc = normalizeOrderSource(v, { allowShopTiemAlias: true });
+      if (!ORDER_SOURCE_VALUES.includes(normSrc)) continue;
+    }
+    if ((k === 'cardText' || k === 'cardQty') && !allowAiCard) continue;
+    if (k === 'cardText') {
+      const candNorm = String(v || '').toLowerCase().trim();
+      if (candNorm && ((existingTagNorm && existingTagNorm.includes(candNorm)) || (existingNoteNorm && existingNoteNorm.includes(candNorm)))) {
+        continue;
+      }
+    }
+
+    const vCheck = verifyFieldWithEvidence(k, v);
+    if (vCheck.forceTimeStatus && k === 'time') {
+      if (!forceUncertainTimeReason) forceUncertainTimeReason = vCheck.reason;
+      continue;
+    }
+    if (!vCheck.ok) continue;
+
+    if (k === 'time' && !canAiResolveDeterministicTimeConflict()) {
+      continue;
+    }
+
+    const isBlank = isBlankField(after?.fields?.[k]);
+    if (isBlank && !touched.has(k)) {
+      acceptedEntries.push([k, v]);
+      continue;
+    }
+
+    if ((k === 'date' || k === 'time' || k === 'address') && vCheck.grounded) {
+      const shouldReevaluate = ambiguity.suspectFields.has(k) || Boolean(after?.uncertainFields?.[k]);
+      if (!shouldReevaluate) continue;
+      if (k === 'address' && !isBlank) {
+        const curAddr = String(after.fields.address || '');
+        const curSpans = findHouseNumberHSpans(curAddr);
+        const newValLower = String(v || '').toLowerCase();
+        if (curSpans.length > 0 && curSpans.every(sp => newValLower.includes(sp.text.toLowerCase())) && newValLower.length < curAddr.length) {
+          continue;
+        }
+      }
+      const curCmp = normalizeComparable(k, after?.fields?.[k]);
+      const newCmp = normalizeComparable(k, v);
+      if (newCmp && newCmp !== curCmp) {
+        acceptedEntries.push([k, v]);
+        overriddenFields.add(k);
+        continue;
+      }
+    }
+
+    if (!touched.has(k) && !isBlank && explicitEdit && k !== 'customer') {
+      acceptedEntries.push([k, v]);
+    }
+  }
+
+  const lines = acceptedEntries.map(([k, v]) => {
+    const valStr = k === 'orderSource'
+      ? normalizeOrderSource(v, { allowShopTiemAlias: true })
+      : String(v).replace(/[\r\n]+/g, ' ').trim();
+    return `${k}: ${valStr}`;
+  });
+
+  let workingDraft = after;
+  let extraChanges = [];
+  let extraWarnings = [];
+
+  if (lines.length) {
+    const aiApplied = applyFields(workingDraft, lines.join('\n'), { rules: opsRules, referenceDate });
+    if (aiApplied.changes?.length) {
+      workingDraft = aiApplied.draft;
+      extraChanges = aiApplied.changes.map(c => ({
+        ...c,
+        source: 'ai',
+        ...(overriddenFields.has(c.field) ? { overridden: true } : {})
+      }));
+      extraWarnings = aiApplied.warnings || [];
+    }
+  }
+
+  if (forceUncertainTimeReason && !overriddenFields.has('time')) {
+    const nextFields = { ...(workingDraft?.fields || {}) };
+    delete nextFields.time;
+    const nextUncertain = { ...(workingDraft?.uncertainFields || {}), time: forceUncertainTimeReason };
+    workingDraft = {
+      ...workingDraft,
+      fields: nextFields,
+      uncertainFields: nextUncertain,
+      version: getDraftVersion(workingDraft) + 1
+    };
+    extraChanges.push({ field: 'time', value: null, uncertain: true, reason: forceUncertainTimeReason, source: 'ai' });
+  }
+
+  if (!extraChanges.length && !extraWarnings.length) {
     return {
-      draft: clearAiPending(after),
+      draft: clearAiPending(workingDraft),
       changes: result.changes || [],
       warnings: result.warnings || [],
       aiNotice: null,
@@ -2495,20 +2737,10 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
     };
   }
 
-  const aiApplied = applyFields(after, lines.join('\n'), { rules: opsRules });
-  if (!aiApplied.changes?.length) {
-    return {
-      draft: clearAiPending(after),
-      changes: result.changes || [],
-      warnings: result.warnings || [],
-      aiNotice: null,
-      aiResult: aiRes
-    };
-  }
   return {
-    draft: clearAiPending(aiApplied.draft),
-    changes: [...(result.changes || []), ...aiApplied.changes.map(c => ({ ...c, source: 'ai' }))],
-    warnings: [...(result.warnings || []), ...(aiApplied.warnings || [])],
+    draft: clearAiPending(workingDraft),
+    changes: [...(result.changes || []), ...extraChanges],
+    warnings: [...(result.warnings || []), ...extraWarnings],
     aiNotice: null,
     aiResult: aiRes
   };
@@ -2561,13 +2793,14 @@ async function handleReparseCommand(drafts, arg, env, userId, chatId) {
     return;
   }
 
+  const referenceDate = resolveReferenceDate(env);
   const { rules: opsRules } = await loadCurrentOpsRules(env, { forceRefresh: false });
-  const detProbe = applyFields({ ...target, fields: {}, uncertainFields: {} }, textToParse, { rules: opsRules });
+  const detProbe = applyFields({ ...target, fields: {}, uncertainFields: {} }, textToParse, { rules: opsRules, referenceDate });
   const detBlankLines = (detProbe.changes || [])
     .filter(c => !c.uncertain && isBlankField(target.fields?.[c.field]))
     .map(c => `${c.field}: ${c.value}`);
   const structuredForBlank = detBlankLines.length
-    ? applyFields(target, detBlankLines.join('\n'), { rules: opsRules })
+    ? applyFields(target, detBlankLines.join('\n'), { rules: opsRules, referenceDate })
     : { draft: target, changes: [], warnings: [] };
 
   const merged = await mergeAiFallback(
@@ -2577,7 +2810,7 @@ async function handleReparseCommand(drafts, arg, env, userId, chatId) {
     env,
     opsRules,
     userId,
-    { preserveExisting: true, forceNotifyOnAiError: true }
+    { preserveExisting: true, forceNotifyOnAiError: true, referenceDate }
   );
 
   const updated = merged.draft || target;
@@ -2587,7 +2820,7 @@ async function handleReparseCommand(drafts, arg, env, userId, chatId) {
   const changes = merged.changes || [];
   const shortId = target.id.slice(-6);
   if (merged.aiNotice) {
-    await replyTg(env, chatId, `🔄 Đã giữ nguyên nháp #${shortId}.\n${merged.aiNotice}\n\n${draftSummary(updated, opsRules)}`, null, {
+    await replyTg(env, chatId, `🔄 Đã giữ nguyên nháp #${shortId}.\n${merged.aiNotice}\n\n${draftSummary(updated, opsRules, { referenceDate })}`, null, {
       replyMarkup: buildDraftReplyMarkup(updated, opsRules)
     });
     return;
@@ -2596,7 +2829,7 @@ async function handleReparseCommand(drafts, arg, env, userId, chatId) {
     ? `✏️ Đã đọc lại chú thích cho nháp #${shortId} và cập nhật:\n` +
       changes.map(c => c.uncertain ? `  ⚠️ ${c.field}: ${c.reason}` : `  ${c.field}: ${c.value}`).join('\n')
     : `ℹ️ Đã kiểm tra lại nháp #${shortId} (giữ nguyên các trường đã xác nhận).`;
-  await replyTg(env, chatId, `${changedText}\n\n${draftSummary(updated, opsRules)}`, null, {
+  await replyTg(env, chatId, `${changedText}\n\n${draftSummary(updated, opsRules, { referenceDate })}`, null, {
     replyMarkup: buildDraftReplyMarkup(updated, opsRules)
   });
 }
@@ -2680,7 +2913,8 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
     ? { ...opsRules, requireSampleForFullPaid: false }
     : opsRules;
 
-  const confirmResult = cmdConfirm(drafts, '', effectiveConfirmRules);
+  const referenceDate = resolveReferenceDate(env);
+  const confirmResult = cmdConfirm(drafts, '', effectiveConfirmRules, { referenceDate });
   if (confirmResult.reply !== '__CONFIRM__') {
     await replyTg(env, chatId, confirmResult.reply, null, {
       replyMarkup: buildDraftReplyMarkup(draft, effectiveConfirmRules)
@@ -3129,6 +3363,7 @@ async function handleCallbackQuery(callbackQuery, drafts, env, userId, chatId, u
   const cbId = callbackQuery.id;
   const cbMsgId = callbackQuery.message?.message_id || null;
   const parsed = parseCallbackData(callbackQuery.data);
+  const referenceDate = resolveReferenceDate(env);
   const opsRules = getCachedOpsOrderRules(env.OPS_API_URL || 'https://meehoasg-ops-staging.meehoasg.workers.dev/api-core', env.OPS_TOKEN || '');
 
   if (!parsed) {
@@ -3278,7 +3513,7 @@ async function handleCallbackQuery(callbackQuery, drafts, env, userId, chatId, u
     await answerCb(env, cbId, `Đã chọn: ${shippingValue}`);
     if (cbMsgId) await clearMsgButtons(env, chatId, cbMsgId);
 
-    const applied = applyFields(target, `shipping: ${shippingValue}`, { rules: opsRules });
+    const applied = applyFields(target, `shipping: ${shippingValue}`, { rules: opsRules, referenceDate });
     const updated = applied.draft || {
       ...target,
       fields: { ...(target.fields || {}), shipping: shippingValue },
@@ -3291,7 +3526,7 @@ async function handleCallbackQuery(callbackQuery, drafts, env, userId, chatId, u
     await replyTg(
       env,
       chatId,
-      `Đã chọn giao nhận: ${html(shippingValue)}\n\n${formatDraftSummaryHtml(updated, opsRules)}`,
+      `Đã chọn giao nhận: ${html(shippingValue)}\n\n${formatDraftSummaryHtml(updated, opsRules, { referenceDate })}`,
       'HTML',
       { replyMarkup: buildDraftReplyMarkup(updated, opsRules) }
     );
@@ -3303,7 +3538,7 @@ async function handleCallbackQuery(callbackQuery, drafts, env, userId, chatId, u
     await answerCb(env, cbId, `Đã chọn nguồn: ${orderSourceValue}`);
     if (cbMsgId) await clearMsgButtons(env, chatId, cbMsgId);
 
-    const applied = applyFields(target, `orderSource: ${orderSourceValue}`, { rules: opsRules });
+    const applied = applyFields(target, `orderSource: ${orderSourceValue}`, { rules: opsRules, referenceDate });
     const updated = applied.draft || {
       ...target,
       fields: { ...(target.fields || {}), orderSource: orderSourceValue },
@@ -3316,7 +3551,7 @@ async function handleCallbackQuery(callbackQuery, drafts, env, userId, chatId, u
     await replyTg(
       env,
       chatId,
-      `Đã chọn nguồn đơn: ${html(orderSourceValue)}\n\n${formatDraftSummaryHtml(updated, opsRules)}`,
+      `Đã chọn nguồn đơn: ${html(orderSourceValue)}\n\n${formatDraftSummaryHtml(updated, opsRules, { referenceDate })}`,
       'HTML',
       { replyMarkup: buildDraftReplyMarkup(updated, opsRules) }
     );
@@ -3445,19 +3680,21 @@ async function resolvePendingPhotoChoice(drafts, choice, env, userId, chatId) {
   lastRef.mimeType = pending.mimeType || 'image/jpeg';
   lastRef.byteSize = pending.byteSize || 0;
 
+  const referenceDate = resolveReferenceDate(env);
   const opsRules = getCachedOpsOrderRules(env.OPS_API_URL || 'https://meehoasg-ops-staging.meehoasg.workers.dev/api-core', env.OPS_TOKEN || '');
   let aiNotice = null;
   if (pending.caption) {
     const mergedRes = await mergeAiFallback(
       workingDrafts[targetDraft.id],
       pending.caption,
-      applyFields(workingDrafts[targetDraft.id], pending.caption, { rules: opsRules }),
+      applyFields(workingDrafts[targetDraft.id], pending.caption, { rules: opsRules, referenceDate }),
       env,
       opsRules,
-      userId
+      userId,
+      { referenceDate }
     );
     aiNotice = mergedRes.aiNotice || null;
-    if (mergedRes.changes?.length || aiNotice) {
+    if (mergedRes.changes?.length || aiNotice || JSON.stringify(mergedRes.draft?.uncertainFields || {}) !== JSON.stringify(workingDrafts[targetDraft.id]?.uncertainFields || {})) {
       workingDrafts[targetDraft.id] = mergedRes.draft;
     }
   }
@@ -3486,7 +3723,7 @@ async function resolvePendingPhotoChoice(drafts, choice, env, userId, chatId) {
     ? `🆕 Đã tạo đơn nháp mới #${finalDraft.id.slice(-6)} (giữ nguyên nháp cũ #${prevDraft?.id?.slice(-6) || ''}):`
     : `📎 Đã gộp ảnh và cập nhật vào nháp #${finalDraft.id.slice(-6)}:`;
   const noticeBlock = aiNotice ? `\n\n${html(aiNotice)}` : '';
-  await replyTg(env, chatId, `${html(header)}${noticeBlock}\n\n${html(draftSummary(finalDraft, opsRules))}`, 'HTML', {
+  await replyTg(env, chatId, `${html(header)}${noticeBlock}\n\n${html(draftSummary(finalDraft, opsRules, { referenceDate }))}`, 'HTML', {
     replyMarkup: buildDraftReplyMarkup(finalDraft, opsRules)
   });
 }
