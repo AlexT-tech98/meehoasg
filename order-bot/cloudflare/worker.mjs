@@ -41,6 +41,7 @@ import {
   getFullPaidPartialAmount,
   stripPaymentClaimTags,
   applyFields,
+  extractCardSection,
   draftSummary,
   formatDateVNDisplay,
   requiredMissing,
@@ -2209,7 +2210,7 @@ export async function handleTelegramWebhook(request, rawEnv) {
     const warnings = mergedText.warnings;
     const aiNotice = mergedText.aiNotice || null;
 
-    if (isOutOfOrder && standaloneCardText(rawText) !== null) {
+    if (isOutOfOrder && extractCardSection(rawText)?.standalone) {
       await replyTg(env, chatId, 'Đã giữ nội dung nháp mới hơn.');
       return;
     }
@@ -2381,14 +2382,6 @@ function deliveryContextEnabled(env) {
   return String(env?.DELIVERY_CONTEXT_AI_PRIMARY ?? '') === 'true';
 }
 
-// An explicitly headed card message is one literal value. A line inside it may
-// look exactly like an order field, a date, or a shipping instruction.
-function standaloneCardText(text) {
-  const match = /^(?:nội dung thiệp|thiệp)[ \t]*[:：][ \t]*([\s\S]*)$/iu.exec(text);
-  if (!match || !text.includes('\n')) return null;
-  return match[1].trim() || null;
-}
-
 function explicitShippingChoices(text) {
   const choices = new Set();
   for (const line of text.split('\n')) {
@@ -2403,16 +2396,73 @@ function explicitShippingChoices(text) {
   return choices;
 }
 
+function mergeSeparatedCardSection(result, baseDraft, cardSplit, options = {}) {
+  if (!cardSplit || (options.preserveExisting && baseDraft.fields?.cardText)) return result;
+  const currentFields = { ...(result.draft?.fields || {}) };
+  const currentUncertain = { ...(result.draft?.uncertainFields || {}) };
+  const changes = [...(result.changes || [])].filter(
+    c => c.field !== 'card' && c.field !== 'cardText' && (!cardSplit.cardQty || c.field !== 'cardQty')
+  );
+
+  if (!cardSplit.paid) {
+    if (!cardSplit.cardText) return result;
+    currentFields.cardText = cardSplit.cardText;
+    delete currentUncertain.cardText;
+    changes.push({ field: 'cardText', value: cardSplit.cardText });
+  } else {
+    const qty = cardSplit.cardQty || Number(currentFields.cardQty) || 1;
+    currentFields.card = true;
+    currentFields.cardQty = qty;
+    delete currentUncertain.card;
+    delete currentUncertain.cardQty;
+    if (cardSplit.cardText) {
+      currentFields.cardText = cardSplit.cardText;
+      delete currentUncertain.cardText;
+      changes.push({ field: 'cardText', value: cardSplit.cardText });
+    } else {
+      changes.push({ field: 'card', value: true });
+    }
+    if (cardSplit.cardQty) {
+      changes.push({ field: 'cardQty', value: qty });
+    }
+  }
+
+  const prevHistory = Array.isArray(result.draft?.history) ? [...result.draft.history] : [];
+  const compactChanges = changes.map(c => ({ field: c.field, value: c.value, uncertain: !!c.uncertain }));
+  if (prevHistory.length > (baseDraft.history || []).length) {
+    prevHistory[prevHistory.length - 1] = { ...prevHistory[prevHistory.length - 1], changes: compactChanges };
+  } else {
+    prevHistory.push({ at: new Date().toISOString(), changes: compactChanges });
+  }
+
+  return {
+    ...result,
+    draft: {
+      ...(result.draft || baseDraft),
+      fields: currentFields,
+      uncertainFields: currentUncertain,
+      history: prevHistory,
+      version: Math.max(getDraftVersion(result.draft || baseDraft), getDraftVersion(baseDraft) + 1)
+    },
+    changes
+  };
+}
+
 async function analyzeIncomingOrder(baseDraft, text, env, opsRules, userId, options = {}) {
   const referenceDate = options.referenceDate || resolveReferenceDate(env);
   const deliveryAiPrimary = deliveryContextEnabled(env);
-  const cardText = standaloneCardText(text);
-  if (cardText !== null) {
+  const cardSplit = extractCardSection(text);
+  if (cardSplit?.standalone) {
     if (options.preserveExisting && baseDraft.fields?.cardText) return { draft: baseDraft, changes: [], warnings: [] };
-    const changes = [{ field: 'cardText', value: cardText }];
-    return { draft: { ...baseDraft, fields: { ...baseDraft.fields, cardText },
-      history: [...(baseDraft.history || []), { at: new Date().toISOString(), changes }],
-      version: getDraftVersion(baseDraft) + 1 }, changes, warnings: [] };
+    return mergeSeparatedCardSection(
+      { draft: baseDraft, changes: [], warnings: [] },
+      baseDraft,
+      cardSplit,
+      options
+    );
+  }
+  if (cardSplit && !cardSplit.standalone) {
+    text = cardSplit.orderText;
   }
   const normalized = text.replace(/^([ \t]*(?:[-•*]\s*)?)nhận tại shop\s*\/\s*địa chỉ nhận[ \t]*[:：]/gimu, '$1Địa chỉ:');
   const compositeLabel = normalized !== text;
@@ -2430,8 +2480,9 @@ async function analyzeIncomingOrder(baseDraft, text, env, opsRules, userId, opti
     }
   }
   const structured = options.structured || applyFields(baseDraft, text, { rules: opsRules, referenceDate });
-  const result = await mergeAiFallback(baseDraft, text, structured, env, opsRules, userId,
+  let result = await mergeAiFallback(baseDraft, text, structured, env, opsRules, userId,
     { ...options, referenceDate, deliveryAiPrimary, precomputedAi });
+  result = mergeSeparatedCardSection(result, baseDraft, cardSplit, options);
   if (options.preserveExisting) return result;
   const reason = 'Có nhiều lựa chọn giao nhận. Bạn chọn hình thức nào?';
   const unresolved = baseDraft.uncertainFields?.shipping === reason && !shippingChoices.size;

@@ -489,13 +489,34 @@ export function parseSmartTime(raw) {
   return { value: String(raw).trim(), isUncertain: true, reason: `Giờ nhận "${raw}" chưa đúng định dạng (ví dụ: 15:00, 21h, 9h30, 3h chiều)` };
 }
 
+function getVnDateParts(referenceDate = new Date()) {
+  const ref = new Date(referenceDate);
+  const validRef = Number.isFinite(ref.getTime()) ? ref : new Date();
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(validRef);
+  const year = Number(parts.find(p => p.type === 'year')?.value) || 2026;
+  const month = Number(parts.find(p => p.type === 'month')?.value) || 1;
+  const day = Number(parts.find(p => p.type === 'day')?.value) || 1;
+  return {
+    ref: validRef,
+    year,
+    month,
+    day,
+    todayUtcMid: Date.UTC(year, month - 1, day)
+  };
+}
+
 export function parseSmartDate(raw, referenceDate = new Date()) {
   if (!raw) return { value: '', isUncertain: false };
   const s = String(raw).trim();
   const n = s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
 
-  const ref = new Date(referenceDate);
-  const refYear = ref.getFullYear() || 2026;
+  const vn = getVnDateParts(referenceDate);
+  const refYear = vn.year;
 
   const mIso = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (mIso) {
@@ -503,12 +524,12 @@ export function parseSmartDate(raw, referenceDate = new Date()) {
     const m = mIso[2];
     const d = mIso[3];
     const cand = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
-    const diffDays = (cand.getTime() - ref.getTime()) / (24 * 60 * 60 * 1000);
-    if (diffDays < -1) {
+    const diffDays = (cand.getTime() - vn.todayUtcMid) / (24 * 60 * 60 * 1000);
+    if (diffDays < 0) {
       return {
         value: s,
         isUncertain: true,
-        reason: `Ngày ${d}/${m}/${y} đã qua so với ngày hiện tại (${ref.getDate()}/${ref.getMonth() + 1}/${refYear}). Vui lòng xác nhận lại.`
+        reason: `Ngày ${d}/${m}/${y} đã qua so với ngày hiện tại (${vn.day}/${vn.month}/${refYear}). Vui lòng xác nhận lại.`
       };
     }
     return { value: s, isUncertain: false };
@@ -520,12 +541,12 @@ export function parseSmartDate(raw, referenceDate = new Date()) {
     const m = mFull[2].padStart(2, '0');
     const y = mFull[3];
     const cand = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
-    const diffDays = (cand.getTime() - ref.getTime()) / (24 * 60 * 60 * 1000);
-    if (diffDays < -1) {
+    const diffDays = (cand.getTime() - vn.todayUtcMid) / (24 * 60 * 60 * 1000);
+    if (diffDays < 0) {
       return {
         value: `${y}-${m}-${d}`,
         isUncertain: true,
-        reason: `Ngày ${d}/${m}/${y} đã qua so với ngày hiện tại (${ref.getDate()}/${ref.getMonth() + 1}/${refYear}). Vui lòng xác nhận lại.`
+        reason: `Ngày ${d}/${m}/${y} đã qua so với ngày hiện tại (${vn.day}/${vn.month}/${refYear}). Vui lòng xác nhận lại.`
       };
     }
     return { value: `${y}-${m}-${d}`, isUncertain: false };
@@ -537,31 +558,31 @@ export function parseSmartDate(raw, referenceDate = new Date()) {
     const mStr = mShort[2].padStart(2, '0');
     let targetYear = refYear;
     const cand = new Date(Date.UTC(targetYear, Number(mStr) - 1, Number(dStr)));
-    const diffDays = (cand.getTime() - ref.getTime()) / (24 * 60 * 60 * 1000);
+    const diffDays = (cand.getTime() - vn.todayUtcMid) / (24 * 60 * 60 * 1000);
 
     if (diffDays < -30) {
       targetYear += 1;
-    } else if (diffDays < -1) {
+    } else if (diffDays < 0) {
       return {
         value: `${targetYear}-${mStr}-${dStr}`,
         isUncertain: true,
-        reason: `Ngày ${dStr}/${mStr}/${targetYear} đã qua so với ngày hiện tại (${ref.getDate()}/${ref.getMonth() + 1}/${refYear}). Vui lòng xác nhận lại.`
+        reason: `Ngày ${dStr}/${mStr}/${targetYear} đã qua so với ngày hiện tại (${vn.day}/${vn.month}/${refYear}). Vui lòng xác nhận lại.`
       };
     }
     return { value: `${targetYear}-${mStr}-${dStr}`, isUncertain: false };
   }
 
   if (/\b(hom nay|nay)\b/.test(n)) {
-    const y = ref.getFullYear();
-    const m = String(ref.getMonth() + 1).padStart(2, '0');
-    const d = String(ref.getDate()).padStart(2, '0');
+    const y = vn.year;
+    const m = String(vn.month).padStart(2, '0');
+    const d = String(vn.day).padStart(2, '0');
     return { value: `${y}-${m}-${d}`, isUncertain: false };
   }
   if (/\b(ngay\s*mai|chieu\s*mai|sang\s*mai|trua\s*mai|toi\s*mai|giao\s*mai|lay\s*mai|nhan\s*mai)\b/.test(n) || /^mai(?:\b|$)/.test(n)) {
-    const tomorrow = new Date(ref.getTime() + 24 * 60 * 60 * 1000);
-    const y = tomorrow.getFullYear();
-    const m = String(tomorrow.getMonth() + 1).padStart(2, '0');
-    const d = String(tomorrow.getDate()).padStart(2, '0');
+    const tomorrow = new Date(vn.todayUtcMid + 24 * 60 * 60 * 1000);
+    const y = tomorrow.getUTCFullYear();
+    const m = String(tomorrow.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(tomorrow.getUTCDate()).padStart(2, '0');
     return { value: `${y}-${m}-${d}`, isUncertain: false };
   }
 
@@ -1301,6 +1322,48 @@ const FORBIDDEN_FIELD_PATTERNS = [
   /^(trang\s*thai|status|role|settled|approved)$/i,
 ];
 
+const CUSTOMER_NON_NAME_PHRASE = /\b(anh\s*mau|hinh\s*mau|mau\s*tham\s*khao|tham\s*khao|goc\s*chup|goc\s*khac|them\s*anh|them\s*hinh|bo\s*sung|gui\s*them|hinh\s*khac|anh\s*khac|xem\s*them|cam\s*on|ok|oke|vang|xong|khong|chua|full\s*paid|bank\s*full|from|to|dear)\b/i;
+const CUSTOMER_SHIPPING_PHRASE_RE = /\b(shop\s*(?:book|ship|giao)|khach\s*tu\s*book|tu\s*book|ghe\s*lay|tai\s*shop|nhan\s*tai\s*shop|tai\s*tiem|nhan\s*tai\s*tiem|tu\s*lay|grab|aha)\b/i;
+const CUSTOMER_ORDER_SOURCE_RE = /^(?:threads|thread|tiktok|tik\s*tok|tt|page\s*\/?\s*ig|page|ig|insta|instagram|fb|facebook|fanpage|zalo|zl|google\s*maps?|gg\s*maps?|gmaps?|khach\s*ghe\s*tiem|ghe\s*tiem|khach\s*vang\s*lai|vang\s*lai|walk\s*-?\s*in)$/i;
+const FLOWER_LINE_PATTERN = /\b(ly|li|lily|hong|cuc|tulip|hoa\s*lan|lan\s*ho\s*diep|huong\s*duong|baby|cam\s*tu\s*cau|mau\s*don|hoa|bo\s*hoa|gio\s*hoa|ke\s*hoa|lang\s*hoa|nhuom\s*vien|tone)\b/i;
+
+function parseCustomerCandidate(cleanLine, normLine, options = {}) {
+  const { allowDigits = false, maxWords = 4, requireCaseOrHonorific = true } = options;
+  if (!cleanLine || /[:：]/.test(cleanLine)) return null;
+  if (/^(?:from|to|dear)\b/i.test(cleanLine)) return null;
+  if (/^\d/.test(cleanLine)) return null;
+  if (/(?:https?:\/\/|www\.|@)/i.test(cleanLine)) return null;
+  if (/\d{1,2}[/-]\d{1,2}/.test(cleanLine)) return null;
+  if (new RegExp(`^${MONEY_TOKEN_SOURCE}$`, 'i').test(normLine)) return null;
+
+  const letters = cleanLine.match(/\p{L}/gu) || [];
+  if (letters.length === 0) return null;
+  if (allowDigits) {
+    if (!/^[\p{L}\p{N}\s.'()\-_]{2,60}$/u.test(cleanLine)) return null;
+    if (/\d/.test(cleanLine) && letters.length < 2) return null;
+  } else if (!/^[A-ZÀ-Ỹa-zà-ỹ\s]+$/.test(cleanLine)) {
+    return null;
+  }
+
+  const words = cleanLine.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > maxWords) return null;
+
+  if (CUSTOMER_NON_NAME_PHRASE.test(normLine)) return null;
+  if (FLOWER_LINE_PATTERN.test(normLine)) return null;
+  if (CUSTOMER_SHIPPING_PHRASE_RE.test(normLine)) return null;
+  if (CUSTOMER_ORDER_SOURCE_RE.test(normLine)) return null;
+  if (ADDRESS_CONTEXT_RE.test(normLine)) return null;
+
+  const hasHonorific = /^(?:chị|anh|em|cô|bác|khách|bạn)\s+/i.test(cleanLine);
+  const startsCapitalized = /^[A-ZÀ-Ỹ]/u.test(cleanLine);
+  if (requireCaseOrHonorific && !hasHonorific && !startsCapitalized) return null;
+
+  const stripped = hasHonorific
+    ? cleanLine.replace(/^(?:chị|anh|em|cô|bác|khách|bạn)\s+/i, '').trim()
+    : cleanLine;
+  return stripped || null;
+}
+
 export function extractNaturalMessage(text, currentDraft = {}, referenceDate = new Date()) {
   const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
   const fields = {};
@@ -1310,20 +1373,29 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
   const timeCandidates = [];
   const dateCandidates = [];
   const houseNumberHMatches = [];
+  const consumedIndices = new Set();
+  const phoneIndices = [];
+  const fallbackNameCandidates = [];
   let hasAddressTimeOverlap = false;
 
-  const FLOWER_PATTERN = /\b(ly|li|lily|hong|cuc|tulip|hoa\s*lan|lan\s*ho\s*diep|huong\s*duong|baby|cam\s*tu\s*cau|mau\s*don|hoa|bo\s*hoa|gio\s*hoa|ke\s*hoa|lang\s*hoa|nhuom\s*vien|tone)\b/i;
-
-  for (const line of lines) {
-    const raw = line;
+  const FLOWER_PATTERN = FLOWER_LINE_PATTERN;
+  const parsedEntries = lines.map(raw => {
     const cleanLine = raw.replace(/^[-*•—_]+\s*/, '').replace(/\s*[-*•—_]+$/, '').trim();
-    if (!cleanLine) continue;
-    if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFD]/.test(cleanLine)) continue;
     const normLine = cleanLine.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+    return { raw, cleanLine, normLine };
+  });
+
+  for (let idx = 0; idx < parsedEntries.length; idx += 1) {
+    const { cleanLine, normLine } = parsedEntries[idx];
+    if (!cleanLine || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFD]/.test(cleanLine)) {
+      consumedIndices.add(idx);
+      continue;
+    }
 
     // 1. Payment detection (also handles combined lines like "Tổng 350k cọc 200k")
     const payment = parsePaymentInfo(cleanLine, Number(existingFields.flowerTotal || fields.flowerTotal || 0));
     if (payment) {
+      consumedIndices.add(idx);
       fields.paymentState = payment.paymentState;
       if (payment.flowerTotal) fields.flowerTotal = String(payment.flowerTotal);
       if (payment.shipFee !== undefined) fields.shipFee = payment.shipFee;
@@ -1341,6 +1413,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
     if (mStandaloneTotal) {
       const normTotal = normalizeMoney(mStandaloneTotal[1]);
       if (/^\d+$/.test(normTotal) && Number(normTotal) >= 10000) {
+        consumedIndices.add(idx);
         fields.flowerTotal = normTotal;
         continue;
       }
@@ -1367,6 +1440,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
     }
 
     if (hasDate || hasTime) {
+      consumedIndices.add(idx);
       if (hasDate) {
         const smartDate = parseSmartDate(maskedLine, referenceDate);
         dateCandidates.push({ ...smartDate, line: cleanLine });
@@ -1388,7 +1462,9 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
     // 3. Phone detection (also extracts customer name on combined lines like "Như + 0394200327")
     const mPhone = cleanLine.match(/(?:sdt|phone|so\s*dien\s*thoai|sđt)?\s*[:=-]?\s*((?:\+84[\s.\-]*|0)[2-9](?:[\s.\-]*\d){8,9})(?!\d)/i);
     if (mPhone) {
+      consumedIndices.add(idx);
       fields.phone = mPhone[1].replace(/[\s.\-]+/g, '').replace(/^\+84/, '0');
+      let matchedSameLineName = false;
       if (!fields.customer && !FLOWER_PATTERN.test(normLine) && !/\b(dia\s*chi|dc|duong|phuong|quan|p\.|q\.|ship|book|lay|ghe|tan\s*noi)\b/i.test(normLine)) {
         const namePart = cleanLine
           .replace(/(?:sdt|phone|số\s*điện\s*thoại|so\s*dien\s*thoai|sđt)?\s*[:=-]?\s*(?:\+84[\s.\-]*|0)[2-9](?:[\s.\-]*\d){8,9}(?!\d)/gi, '')
@@ -1399,8 +1475,14 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
           const stripped = words.length > 1
             ? namePart.replace(/^(?:chị|anh|em|cô|bác|khách|bạn)\s+/i, '').trim()
             : namePart;
-          if (stripped) fields.customer = stripped;
+          if (stripped) {
+            fields.customer = stripped;
+            matchedSameLineName = true;
+          }
         }
+      }
+      if (!matchedSameLineName) {
+        phoneIndices.push(idx);
       }
     }
 
@@ -1409,6 +1491,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
     // without confusing "Ghé lấy" / "Nhận tại shop" (shipping) with "Khách ghé tiệm" (orderSource).
     const mPrefixedOrderSource = cleanLine.match(/^(?:nguồn(?:\s*(?:đơn|khách))?|kênh(?:\s*đặt)?)\s*[:=-]?\s*(.+)$/i);
     if (mPrefixedOrderSource && mPrefixedOrderSource[1]?.trim()) {
+      consumedIndices.add(idx);
       const normalizedSrc = normalizeOrderSource(mPrefixedOrderSource[1], { allowShopTiemAlias: true });
       if (ORDER_SOURCE_VALUES.includes(normalizedSrc)) {
         fields.orderSource = normalizedSrc;
@@ -1418,18 +1501,21 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
       continue;
     }
     const standaloneOrderSource = normalizeOrderSource(cleanLine, { allowShopTiemAlias: false });
-    if (ORDER_SOURCE_VALUES.includes(standaloneOrderSource) && /^(?:threads|thread|tiktok|tik\s*tok|tt|page\s*\/?\s*ig|page|ig|insta|instagram|fb|facebook|fanpage|zalo|zl|google\s*maps?|gg\s*maps?|gmaps?|khach\s*ghe\s*tiem|ghe\s*tiem|khach\s*vang\s*lai|vang\s*lai|walk\s*-?\s*in)$/i.test(normLine)) {
+    if (ORDER_SOURCE_VALUES.includes(standaloneOrderSource) && CUSTOMER_ORDER_SOURCE_RE.test(normLine)) {
+      consumedIndices.add(idx);
       fields.orderSource = standaloneOrderSource;
       continue;
     }
 
     if (/\b(shop\s*book|shop\s*ship|shop\s*giao|giao\s*tan\s*noi|khach\s*tu\s*book|tu\s*book|aha|grab|ghe\s*lay|tai\s*shop|nhan\s*tai\s*shop|tai\s*tiem|nhan\s*tai\s*tiem|tu\s*qua\s*lay|tu\s*lay)\b/i.test(normLine)) {
+      consumedIndices.add(idx);
       if (/shop\s*book|shop\s*ship|shop\s*giao|giao\s*tan\s*noi/.test(normLine)) fields.shipping = 'Shop book ship';
       else if (/khach\s*tu\s*book|tu\s*book|aha|grab/.test(normLine)) fields.shipping = 'Khách tự book';
       else if (/ghe\s*lay|tai\s*shop|nhan\s*tai\s*shop|tai\s*tiem|nhan\s*tai\s*tiem|tu\s*qua\s*lay|tu\s*lay/.test(normLine)) fields.shipping = 'Ghé lấy';
     }
     const mShipFee = normLine.match(/\b(?:(?:phi|tien|cuoc)\s*)?ship\s*[:=-]?\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?\s*(?:k|tr|trieu|ngan|nghin|d)?)/i);
     if (mShipFee) {
+      consumedIndices.add(idx);
       const feeNorm = normalizeMoney(mShipFee[1].replace(/\s*(?:ngan|nghin)\b/gi, 'k'));
       if (/^\d+$/.test(feeNorm) && Number(feeNorm) > 0) {
         fields.shipFee = feeNorm;
@@ -1441,6 +1527,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
 
     const accessoryFee = normLine.match(new RegExp(`^(?:them\\s+)?(?:phi\\s+)?(charm|giay|vat)\\s*[:+=-]?\\s*(${MONEY_TOKEN_SOURCE})$`, 'i'));
     if (accessoryFee) {
+      consumedIndices.add(idx);
       const feeField = { charm: 'charmFee', giay: 'paperFee', vat: 'vat' }[accessoryFee[1]];
       fields[feeField] = normalizeMoney(accessoryFee[2]);
       continue;
@@ -1450,11 +1537,13 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
     // Tag note free & customer notes MUST be checked before address/flower/card so they are NEVER billed as a paid card (+10k).
     const mNatTagNote = cleanLine.match(/^(?:(?:in|ghi|kèm|kem|thêm|them)\s+)?tag(?:\s*note)?(?:\s*(?:free|miễn\s*phí|mien\s*phi))?\s*[:=-]?\s*(.+)$/i);
     if (mNatTagNote && mNatTagNote[1]?.trim() && /^(?:(?:in|ghi|kèm|kem|thêm|them)\s+)?tag(?:\s*note|\s*free|\s*miễn\s*phí|\s*mien\s*phi|\s*[:=-])/i.test(cleanLine)) {
+      consumedIndices.add(idx);
       fields.tagNoteFree = mNatTagNote[1].trim();
       continue;
     }
     const mNatCustomerNote = cleanLine.match(/^(?:lưu\s*ý(?:\s*(?:của\s*)?(?:khách(?:\s*hàng)?|đơn(?:\s*hàng)?|giao|bó\s*hoa))?|luu\s*y(?:\s*(?:cua\s*)?(?:khach(?:\s*hang)?|don(?:\s*hang)?|giao|bo\s*hoa))?|khách\s*dặn|khach\s*dan|dặn\s*dò|dan\s*do|lời\s*dặn|loi\s*dan|note\s*(?:khách|khach|đơn|don)|ghi\s*chú|ghi\s*chu)\s*[:=-]?\s*(.+)$/i);
     if (mNatCustomerNote && mNatCustomerNote[1]?.trim()) {
+      consumedIndices.add(idx);
       fields.note = fields.note ? `${fields.note}\n${mNatCustomerNote[1].trim()}` : mNatCustomerNote[1].trim();
       continue;
     }
@@ -1462,25 +1551,34 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
     if (mNatBanner && mNatBanner[3]?.trim()) {
       const bQty = Number(mNatBanner[1] || mNatBanner[2] || 1);
       if (Number.isInteger(bQty) && bQty >= 1 && bQty <= 99) {
+        consumedIndices.add(idx);
         fields.banner = true;
         fields.bannerQty = bQty;
         fields.bannerText = mNatBanner[3].trim();
         continue;
       }
     }
-    const mNatCard = cleanLine.match(/^(?:(?:thêm|them|kèm|kem|lấy|lay|đặt|dat)\s+)?(?:(\d{1,2})\s*(?:cái|cai|tấm|tam)?\s+)?(?:thiệp|thiep)(?:\s+(\d{1,2})\s*(?:cái|cai|tấm|tam)?)?(?:\s*(?:nội\s*dung|noi\s*dung|nd)\b)?\s*[:=-]?\s*(.+)$/i);
-    if (mNatCard && mNatCard[3]?.trim()) {
-      const cQty = Number(mNatCard[1] || mNatCard[2] || 1);
-      if (Number.isInteger(cQty) && cQty >= 1 && cQty <= 99) {
-        fields.card = true;
-        fields.cardQty = cQty;
-        fields.cardText = mNatCard[3].trim();
-        continue;
+    const mNatCard = cleanLine.match(/^(?:(?:thêm|them|kèm|kem|lấy|lay|đặt|dat)\s+)?(?:(\d{1,2})\s*(?:cái|cai|tấm|tam)?\s+)?(?:thiệp|thiep)(?:\s+(\d{1,2})\s*(?:cái|cai|tấm|tam)?)?(?:\s*(?:nội\s*dung|noi\s*dung|nd)\b)?(?:\s*\(([^)\n]*)\))?\s*[:=-]?\s*(.*)$/i);
+    if (mNatCard) {
+      const cardTextCand = String(mNatCard[4] || '').trim();
+      const hasPaidCue = Boolean(mNatCard[1] || mNatCard[2] || mNatCard[3] || /^(?:thêm|them|kèm|kem|lấy|lay|đặt|dat)\b/i.test(cleanLine));
+      if (cardTextCand || hasPaidCue) {
+        const cQty = Number(mNatCard[1] || mNatCard[2] || 1);
+        if (Number.isInteger(cQty) && cQty >= 1 && cQty <= 99) {
+          consumedIndices.add(idx);
+          fields.card = true;
+          fields.cardQty = cQty;
+          if (cardTextCand && !/^[():+\-\s\dk]+$/i.test(cardTextCand)) {
+            fields.cardText = cardTextCand;
+          }
+          continue;
+        }
       }
     }
 
     // 5. Address detection (NEVER auto-guesses shipping when shipping method is not stated)
     if (/(?:dia\s*chi\s*)?(?:bsung|bo\s*sung|bao|gui)\s*sau|chua\s*co\s*dia\s*chi|(?:bao|gui)\s*dia\s*chi\s*sau/i.test(normLine)) {
+      consumedIndices.add(idx);
       fields.address = 'Địa chỉ báo sau';
       if (!FLOWER_PATTERN.test(normLine) && !/\b(bank|ck|fullpaid|coc)\b/.test(normLine)) {
         continue;
@@ -1491,6 +1589,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
       let addr = mAddr[1].replace(/,\s*(?:sdt|phone|so\s*dien\s*thoai|sđt)?\s*[:=-]?\s*0\d{9,10}.*$/i, '').trim();
       addr = addr.replace(/\b(?:sdt|phone|so\s*dien\s*thoai|sđt)\s*[:=-]?\s*0\d{9,10}.*$/i, '').trim();
       if (addr) {
+        consumedIndices.add(idx);
         fields.address = addr;
         continue;
       }
@@ -1502,6 +1601,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
       let addr = mAtAddr[1].replace(/,\s*(?:sdt|phone|so\s*dien\s*thoai|sđt)?\s*[:=-]?\s*0\d{9,10}.*$/i, '').trim();
       addr = addr.replace(/\b(?:sdt|phone|so\s*dien\s*thoai|sđt)\s*[:=-]?\s*0\d{9,10}.*$/i, '').trim();
       if (addr) {
+        consumedIndices.add(idx);
         fields.address = addr;
         continue;
       }
@@ -1523,6 +1623,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
           }
         }
         if (addr) {
+          consumedIndices.add(idx);
           fields.address = addr;
           continue;
         }
@@ -1537,6 +1638,7 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
 
     // 6. Flower description detection
     if (FLOWER_PATTERN.test(normLine)) {
+      consumedIndices.add(idx);
       // Keep only the flower description: drop comma-separated fragments that are dates, times, prices or shipping
       let flowerOnly = cleanLine
         .split(/\s*[,;]\s*/)
@@ -1581,30 +1683,38 @@ export function extractNaturalMessage(text, currentDraft = {}, referenceDate = n
       }
     }
 
-    // 7. Name detection: a shipping method or flower description is never a customer name.
-    const NON_NAME_PHRASE = /\b(anh\s*mau|hinh\s*mau|mau\s*tham\s*khao|tham\s*khao|goc\s*chup|goc\s*khac|them\s*anh|them\s*hinh|bo\s*sung|gui\s*them|hinh\s*khac|anh\s*khac|xem\s*them|cam\s*on|ok|oke|vang|xong)\b/i;
-    const isShippingPhrase = /\b(shop\s*(?:book|ship|giao)|khach\s*tu\s*book|tu\s*book|ghe\s*lay|tai\s*shop|nhan\s*tai\s*shop|tai\s*tiem|nhan\s*tai\s*tiem|tu\s*lay|grab|aha)\b/i.test(normLine);
-    const isOrderSourcePhrase = /^(?:threads|thread|tiktok|tik\s*tok|tt|page\s*\/?\s*ig|page|ig|insta|instagram|fb|facebook|fanpage|zalo|zl|google\s*maps?|gg\s*maps?|gmaps?|khach\s*ghe\s*tiem|ghe\s*tiem|khach\s*vang\s*lai|vang\s*lai|walk\s*-?\s*in)$/i.test(normLine);
-    const hasHonorific = /^(?:chị|anh|em|cô|bác|khách|bạn)\s+/i.test(cleanLine);
-    const startsCapitalized = /^[A-ZÀ-Ỹ]/.test(cleanLine);
-    if (
-      /^[A-ZÀ-Ỹa-zà-ỹ\s]+$/.test(cleanLine) &&
-      cleanLine.split(/\s+/).length <= 4 &&
-      (hasHonorific || startsCapitalized) &&
-      !NON_NAME_PHRASE.test(normLine) &&
-      !FLOWER_PATTERN.test(normLine) &&
-      !isShippingPhrase &&
-      !isOrderSourcePhrase &&
-      !fields.customer
-    ) {
-      const stripped = hasHonorific
-        ? cleanLine.replace(/^(?:chị|anh|em|cô|bác|khách|bạn)\s+/i, '').trim()
-        : cleanLine;
-      if (stripped) fields.customer = stripped;
-      if (!FLOWER_PATTERN.test(normLine) && !/\b(dia\s*chi|dc|ship|book|lay|ghe|tan\s*noi)\b/.test(normLine)) {
-        continue;
-      }
+    // 7. Fallback name candidate (evaluated after adjacent-to-phone resolution)
+    if (!consumedIndices.has(idx)) {
+      const candidate = parseCustomerCandidate(cleanLine, normLine, {
+        allowDigits: true,
+        maxWords: 4,
+        requireCaseOrHonorific: true
+      });
+      if (candidate) fallbackNameCandidates.push(candidate);
     }
+  }
+
+  // Prefer an unconsumed customer line immediately above or below a standalone phone line
+  if (!fields.customer && phoneIndices.length > 0) {
+    for (const phoneIdx of phoneIndices) {
+      for (const adjIdx of [phoneIdx - 1, phoneIdx + 1]) {
+        if (adjIdx < 0 || adjIdx >= parsedEntries.length || consumedIndices.has(adjIdx)) continue;
+        const { cleanLine, normLine } = parsedEntries[adjIdx];
+        const candidate = parseCustomerCandidate(cleanLine, normLine, {
+          allowDigits: true,
+          maxWords: 6,
+          requireCaseOrHonorific: false
+        });
+        if (candidate) {
+          fields.customer = candidate;
+          break;
+        }
+      }
+      if (fields.customer) break;
+    }
+  }
+  if (!fields.customer && fallbackNameCandidates.length > 0) {
+    fields.customer = fallbackNameCandidates[0];
   }
 
   // Post-loop contextual date & time resolution (prevents later lines or ranges from silently overwriting)
@@ -1798,6 +1908,131 @@ const MULTILINE_TEXT_FIELDS = new Set([
   'card', 'cardText', 'banner', 'bannerText', 'charmText', 'paperText'
 ]);
 
+const CARD_BOOLEAN_VALUE_RE = /^(?:khong|no|false|0|huy|bo|co|yes|true|1)$/i;
+const CARD_COLON_HEADER_RE = /^[ \t]*(?:[-*•]\s*)?(?:(thêm|them|kèm|kem|lấy|lay|đặt|dat)\s+)?(?:(\d{1,2})\s*(?:cái|cai|tấm|tam)?\s+)?(?:nội\s*dung\s*thiệp|noi\s*dung\s*thiep|thiệp|thiep|card)(?:\s+(\d{1,2})\s*(?:cái|cai|tấm|tam)?)?(?:\s*(?:nội\s*dung|noi\s*dung|nd))?(?:\s*\(([^)\n]*)\))?[ \t]*[:：][ \t]*(.*)$/iu;
+const CARD_BARE_HEADER_RE = /^[ \t]*(?:[-*•]\s*)?(thêm|them|kèm|kem|lấy|lay|đặt|dat)\s+(?:(\d{1,2})\s*(?:cái|cai|tấm|tam)?\s+)?(?:nội\s*dung\s*thiệp|noi\s*dung\s*thiep|thiệp|thiep)(?:\s+(\d{1,2})\s*(?:cái|cai|tấm|tam)?)?(?:\s*\(([^)\n]*)\))?[ \t]*$/iu;
+const CARD_BODY_ACCESSORY_FEE_RE = new RegExp(`^(?:thêm|them)?\\s*(?:phí|phi)?\\s*(?:charm|giấy|giay|vat)\\s*[:+=-]?\\s*${MONEY_TOKEN_SOURCE}$`, 'iu');
+const CARD_BODY_BOUNDARY_LABEL_RE = /^(?:ngay(?:\s*(?:&|va|\/)\s*gio)?|thoi\s*gian)(?:\s+(?:nhan|giao|lay)(?:\s+hoa)?)?$|^nhan\s+tai\s+shop\s*\/\s*dia\s*chi\s+nhan$/i;
+
+/**
+ * Separate a card section (e.g. `Thiệp:`, `• Lấy Thiệp (+10k):`) from the rest
+ * of the order message BEFORE deterministic/AI parsing so multiline card wishes
+ * (including `From ...`, `To ...`, or words like `hôm nay`) cannot pollute customer/date fields.
+ */
+export function extractCardSection(text) {
+  const rawText = String(text || '');
+  if (!rawText.trim()) return null;
+  const source = rawText.split(/\r\n?|\n/);
+  const hasNewline = source.length > 1;
+
+  for (let i = 0; i < source.length; i += 1) {
+    const line = source[i];
+    const colonMatch = line.match(CARD_COLON_HEADER_RE);
+    const bareMatch = colonMatch ? null : line.match(CARD_BARE_HEADER_RE);
+    const match = colonMatch || bareMatch;
+    if (!match) continue;
+
+    const verb = match[1] || '';
+    const rawQty = match[2] || match[3] || '';
+    const paren = String(match[4] || '').trim();
+    let inlineRest = colonMatch ? String(match[5] || '') : '';
+    let inlineTrimmed = inlineRest.trim();
+
+    if (colonMatch && inlineTrimmed && CARD_BOOLEAN_VALUE_RE.test(normalizeKey(inlineTrimmed))) {
+      continue;
+    }
+
+    let parsedQty = rawQty ? parseInt(rawQty, 10) : null;
+    if (!(parsedQty >= 1 && parsedQty <= 99)) parsedQty = null;
+
+    let inlinePaidParen = false;
+    if (colonMatch && /^\([^)\n]*\)\s*[:：]?$/.test(inlineTrimmed)) {
+      if (/\d/.test(inlineTrimmed)) inlinePaidParen = true;
+      inlineRest = '';
+      inlineTrimmed = '';
+    }
+
+    if (colonMatch && !parsedQty && inlineTrimmed) {
+      const mQtyBody = inlineTrimmed.match(/^(\d{1,2})\s*(?:cái|cai|tấm|tam)\s*[-:,]?\s*(.+)$/is);
+      if (mQtyBody) {
+        const q = parseInt(mQtyBody[1], 10);
+        if (q >= 1 && q <= 99 && mQtyBody[2]?.trim()) {
+          parsedQty = q;
+          inlineRest = mQtyBody[2].trim();
+          inlineTrimmed = inlineRest;
+        }
+      }
+    }
+
+    const bodyLines = [];
+    let hasBodyContent = false;
+    let quote = '';
+    let quoteClosed = false;
+
+    if (inlineTrimmed) {
+      bodyLines.push(inlineRest.trimEnd());
+      hasBodyContent = true;
+      quote = inlineTrimmed.startsWith('“') ? '”' : inlineTrimmed.startsWith('"') ? '"' : '';
+      quoteClosed = Boolean(quote && inlineTrimmed.slice(1).includes(quote));
+    }
+
+    let j = i + 1;
+    while (j < source.length && !quoteClosed) {
+      const next = source[j];
+      const trimmed = next.trim();
+      if (!quote) {
+        if (/^[-—–_]{2,}$|^—+$/.test(trimmed)) break;
+        const nextLabel = next.match(/^\s*[-*•]?\s*([^:：]+)\s*[:：]\s*(.*)$/);
+        if (nextLabel) {
+          const nextKey = normalizeKey(nextLabel[1]);
+          if (resolveField(nextKey) || /^(?:full\s*paid|thanh toan)$/.test(nextKey) || CARD_BODY_BOUNDARY_LABEL_RE.test(nextKey)) {
+            break;
+          }
+        }
+        if (CARD_COLON_HEADER_RE.test(next) || CARD_BARE_HEADER_RE.test(next)) break;
+        if (trimmed && CARD_BODY_ACCESSORY_FEE_RE.test(trimmed)) break;
+
+        if (!hasBodyContent && trimmed) {
+          quote = trimmed.startsWith('“') ? '”' : trimmed.startsWith('"') ? '"' : '';
+          quoteClosed = Boolean(quote && trimmed.slice(1).includes(quote));
+        }
+      } else {
+        quoteClosed = trimmed.includes(quote);
+      }
+
+      bodyLines.push(next);
+      if (trimmed) hasBodyContent = true;
+      j += 1;
+    }
+
+    let startBody = 0;
+    while (startBody < bodyLines.length && !bodyLines[startBody].trim()) startBody += 1;
+    let endBody = bodyLines.length;
+    while (endBody > startBody && !bodyLines[endBody - 1].trim()) endBody -= 1;
+    const cardText = bodyLines.slice(startBody, endBody).join('\n').trim();
+
+    const remainingLines = [...source.slice(0, i), ...source.slice(j)];
+    const orderText = remainingLines.join('\n').trim();
+    const standalone = orderText === '';
+    const explicitPaidCue = Boolean(verb || parsedQty || (paren && /\d/.test(paren)) || inlinePaidParen);
+    const paid = explicitPaidCue || !standalone || !hasNewline;
+
+    if (!cardText && !paid) {
+      return null;
+    }
+
+    return {
+      orderText,
+      cardText,
+      cardQty: parsedQty,
+      standalone,
+      explicitPaidCue,
+      paid
+    };
+  }
+  return null;
+}
+
 function groupFieldLines(text, draft, referenceDate) {
   const lines = [];
   const source = text.split(/\r\n?|\n/);
@@ -1842,7 +2077,7 @@ function groupFieldLines(text, draft, referenceDate) {
           if (!probe.fields.flower && field !== 'address') boundaryFields.push('flowerTotal');
           if (probe.fields.customer && /^(?:khách|tên khách)\s+/i.test(trimmed)) break;
           const addressPart = field === 'address' && probe.fields.address;
-          const deliveryLine = /^(?:nhận|giao|lấy|giờ)\b/i.test(trimmed) || /\d{1,2}[/-]\d{1,2}/.test(trimmed);
+          const deliveryLine = /^(?:[-*•]\s*)?(?:nhận|giao|lấy|giờ|ngày(?:\s*(?:&|và|\/)\s*giờ|\s+(?:nhận|giao|lấy)))\b/i.test(trimmed) || /\d{1,2}[/-]\d{1,2}/.test(trimmed);
           if (boundaryFields.some(name => !(addressPart && name === 'shipping') &&
               (name in probe.fields || (deliveryLine && name in probe.uncertainFields)))) break;
         }
@@ -1870,7 +2105,9 @@ const CARD_BANNER_NOTE_FIELDS = new Set([
 const NATURAL_NOTE_LINE_RE = /^(?:[-*•]\s*)?(?:(?:in|ghi|kèm|kem|thêm|them)\s+)?(?:tag(?:\s*note)?(?:\s*(?:free|miễn\s*phí|mien\s*phi))?|lưu\s*ý|luu\s*y|khách\s*dặn|khach\s*dan|dặn\s*dò|dan\s*do|lời\s*dặn|loi\s*dan|note\s*(?:khách|khach|đơn|don)|ghi\s*chú|ghi\s*chu)\b/i;
 
 function applyFields(draft, text, options = {}) {
-  const lines = groupFieldLines(text, draft, options.referenceDate);
+  const cardSplit = extractCardSection(text);
+  const orderSourceText = cardSplit ? cardSplit.orderText : text;
+  const lines = orderSourceText ? groupFieldLines(orderSourceText, draft, options.referenceDate) : [];
   const changes = [];
   const warnings = [];
   const uncertain = { ...(draft.uncertainFields || {}) };
@@ -2040,6 +2277,32 @@ function applyFields(draft, text, options = {}) {
         if (k === 'time') delete newFields.time;
         uncertain[k] = reason;
         changes.push({ field: k, value: null, uncertain: true, reason });
+      }
+    }
+  }
+
+  if (cardSplit) {
+    if (!cardSplit.paid) {
+      if (cardSplit.cardText) {
+        newFields.cardText = cardSplit.cardText;
+        delete uncertain.cardText;
+        changes.push({ field: 'cardText', value: cardSplit.cardText });
+      }
+    } else {
+      const effectiveQty = cardSplit.cardQty || Number(newFields.cardQty) || 1;
+      newFields.card = true;
+      newFields.cardQty = effectiveQty;
+      delete uncertain.card;
+      delete uncertain.cardQty;
+      if (cardSplit.cardText) {
+        newFields.cardText = cardSplit.cardText;
+        delete uncertain.cardText;
+        changes.push({ field: 'cardText', value: cardSplit.cardText });
+      } else {
+        changes.push({ field: 'card', value: true });
+      }
+      if (cardSplit.cardQty && !changes.some(c => c.field === 'cardQty')) {
+        changes.push({ field: 'cardQty', value: effectiveQty });
       }
     }
   }

@@ -149,6 +149,15 @@ function createBotHarness({ geminiFetcher = null, nowIso = '2026-12-02T08:00:00+
         if (body.name === 'createOrder') {
           const id = `MEE-TEST-${String(orderSeq++).padStart(4, '0')}`;
           const o = body.payload?.order || {};
+          const flowerTotal = Number(o.flowerTotal ?? o.flower_total) || 0;
+          const cardFee = o.card ? Math.max(1, Number(o.cardQty ?? o.card_qty) || 1) * 10000 : 0;
+          const bannerFee = o.banner ? Math.max(1, Number(o.bannerQty ?? o.banner_qty) || 1) * 35000 : 0;
+          const charmFee = Number(o.charmFee ?? o.charm_fee) || 0;
+          const paperFee = Number(o.paperFee ?? o.paper_fee) || 0;
+          const vat = Number(o.vat) || 0;
+          const totalDue = flowerTotal + cardFee + bannerFee + charmFee + paperFee + vat;
+          const paid = o.payment === 'Đã thanh toán đủ tiền hoa (Full)' ? flowerTotal : 0;
+          const debt = Math.max(0, totalDue - paid);
           storedOrders.set(id, { id, date: readBack === 'matching' ? o.date : readBack });
           return new Response(JSON.stringify({
             ok: true,
@@ -162,12 +171,12 @@ function createBotHarness({ geminiFetcher = null, nowIso = '2026-12-02T08:00:00+
               shipping: o.shipping,
               address: o.address,
               flower: o.flower,
-              flowerTotal: o.flowerTotal,
-              totalDue: o.flowerTotal,
+              flowerTotal,
+              totalDue,
               orderSource: o.orderSource,
               payment: o.payment || 'Chưa thanh toán',
-              paid: 0,
-              debt: o.flowerTotal,
+              paid,
+              debt,
               sale: 'C Mụi',
               saleUsername: 'cmui'
             }
@@ -956,3 +965,262 @@ test('C9 regression: one create button, one saved order and matching OPS readbac
   assert.equal(calls[0].payload.order.order_time, '15:00');
   assert.equal(calls[0].payload.order.address, '14/5 Đường Mẫu, Bình Thạnh');
 });
+
+for (const aiMode of ['result', 'empty', 'unavailable']) {
+  test('full order with embedded paid multiline card (#fbe075 pattern) separates card before AI, keeps customer/date/280k+10k and warns on past hour with AI ' + aiMode, async () => {
+    const { workerMod, d1Mod, coreMod } = await loadModules();
+    const fakeCustomer = 'QA KHÁCH 2352';
+    const fakeAddress = '125 Đường Mẫu QA, Quận 1';
+    const cardBody = 'From QA A\nBó hoa mẫu này là lời chúc thử hôm nay. Chúc mọi việc tốt đẹp!\nTo QA B';
+    const fullMessage = [
+      'Mẫu: Bó ly nhuộm 1 bông',
+      '',
+      'Bankfull 280k',
+      '',
+      'Page',
+      '',
+      `• ${fakeCustomer}`,
+      '',
+      '• 0900000000',
+      '',
+      '• Ngày & giờ nhận: 13/12',
+      '',
+      '• 13h',
+      '',
+      `• Nhận tại shop / Địa chỉ nhận: ${fakeAddress}`,
+      '',
+      '• Lấy Thiệp (+10k):',
+      '',
+      '',
+      cardBody
+    ].join('\n');
+
+    const geminiFetcher = () => {
+      if (aiMode === 'unavailable') return new Response('', { status: 503 });
+      if (aiMode === 'empty') return makeSseResponse({});
+      return makeSseResponse({
+        flower: 'Bó ly nhuộm 1 bông',
+        customer: 'From QA A',
+        phone: '0900000000',
+        date: '13/12',
+        time: '13:00',
+        shipping: 'Ghé lấy',
+        address: fakeAddress,
+        flowerTotal: 280000,
+        orderSource: 'Page/IG',
+        evidence: {
+          customer: 'From QA A',
+          date: 'Ngày & giờ nhận: 13/12',
+          time: '13h',
+          address: fakeAddress
+        }
+      });
+    };
+
+    const h = createBotHarness({ deliveryContext: true, nowIso: '2026-12-13T16:00:00+07:00', geminiFetcher });
+    const actor = { id: OWNER_ID };
+    const chat = { id: OWNER_ID, type: 'private' };
+    const send = (id, text) => workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: id,
+      message: { message_id: id, date: 1797150000 + id, chat, from: actor, text }
+    }), h.env);
+
+    await send(20, '/new');
+    await send(21, fullMessage);
+
+    assert.equal(h.geminiCalls.length, 1);
+    const aiPromptPayload = JSON.stringify(h.geminiCalls[0].body);
+    assert.equal(aiPromptPayload.includes('From QA A'), false, 'Card From line must be stripped before Gemini');
+    assert.equal(aiPromptPayload.includes('lời chúc thử hôm nay'), false, 'Card wish must be stripped before Gemini');
+    assert.equal(aiPromptPayload.includes('To QA B'), false, 'Card To line must be stripped before Gemini');
+
+    const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+    const activeIds = Object.keys(drafts).filter(k => !k.startsWith('__'));
+    assert.equal(activeIds.length, 1, 'Exactly one draft must be stored');
+    const draft = drafts[drafts.__active];
+    assert.equal(draft.fields.customer, fakeCustomer);
+    assert.equal(draft.fields.phone, '0900000000');
+    assert.equal(draft.fields.flower, 'Bó ly nhuộm 1 bông');
+    assert.equal(draft.fields.orderSource, 'Page/IG');
+    assert.equal(draft.fields.date, '2026-12-13');
+    assert.equal(draft.fields.time, '13:00');
+    assert.equal(draft.fields.shipping, 'Shop book ship');
+    assert.equal(draft.fields.address, fakeAddress);
+    assert.equal(draft.fields.flowerTotal, '280000');
+    assert.equal(draft.fields.paymentState, 'bankfull');
+    assert.equal(draft.fields.reportedPaidAmount, 280000);
+    assert.equal(draft.fields.card, true);
+    assert.equal(draft.fields.cardQty, 1);
+    assert.equal(draft.fields.cardText, cardBody);
+    assert.equal(coreMod.computeDraftTotal(draft.fields), 290000);
+
+    const previewMsg = h.sentMessages.at(-1);
+    assert.match(previewMsg.text, /Giờ nhận 13:00 ngày 13\/12\/2026 đã qua/);
+    assert.match(previewMsg.text, /Thiệp \(1\):<\/b> From QA A/);
+    assert.match(previewMsg.text, /\(\+10\.000 đ\)/);
+    assert.equal(previewMsg.text.split('+10.000 đ').length, 2, 'Card fee must be charged once');
+    assert.match(previewMsg.text, /Tổng đơn:<\/b> 290\.000 đ/);
+    const confirmBtns = getButtonCallbacks(previewMsg).filter(b => b.text === 'Tạo đơn');
+    assert.equal(confirmBtns.length, 1);
+
+    await workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: 22,
+      callback_query: { id: 'qa-fbe075', from: actor, message: { message_id: 21, chat }, data: confirmBtns[0].callback_data }
+    }), h.env);
+
+    const calls = h.opsCalls.filter(c => ['createOrder', 'getOrder'].includes(c.name));
+    assert.deepEqual(calls.map(c => c.name), ['createOrder', 'getOrder']);
+    const saved = calls[0].payload.order;
+    assert.equal(saved.customer, fakeCustomer);
+    assert.equal(saved.order_date, '2026-12-13');
+    assert.equal(saved.order_time, '13:00');
+    assert.equal(saved.shipping, 'Shop book ship');
+    assert.equal(saved.address, fakeAddress);
+    assert.equal(saved.flower_total, 280000);
+    assert.equal(saved.payment, 'Đã thanh toán đủ tiền hoa (Full)');
+    assert.equal(saved.card, true);
+    assert.equal(saved.card_qty, 1);
+    assert.equal(saved.card_text, cardBody);
+
+    const finalDrafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+    assert.equal(finalDrafts[finalDrafts.__active].deliveryDateCheck, 'matched');
+    const confirmReply = h.sentMessages.at(-1).text;
+    assert.match(confirmReply, /TẠO ĐƠN THÀNH CÔNG/);
+    assert.match(confirmReply, /280\.000 đ \(Tổng: 290\.000 đ\)/);
+    assert.match(confirmReply, /Đã thu:<\/b> 280\.000 đ · <b>Còn thu:<\/b> 10\.000 đ/);
+  });
+
+  test('two-line date/time with explicit year preserves exact year across AI ' + aiMode, async () => {
+    const { workerMod, d1Mod } = await loadModules();
+    const geminiFetcher = () => {
+      if (aiMode === 'unavailable') return new Response('', { status: 503 });
+      if (aiMode === 'empty') return makeSseResponse({});
+      return makeSseResponse({
+        date: '2026-12-20',
+        time: '15:00',
+        evidence: { date: 'Ngày & giờ nhận: 20/12/2027', time: '15h' }
+      });
+    };
+    const h = createBotHarness({ deliveryContext: true, nowIso: '2026-12-13T16:00:00+07:00', geminiFetcher });
+    const actor = { id: OWNER_ID };
+    const chat = { id: OWNER_ID, type: 'private' };
+    const send = (id, text) => workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: id,
+      message: { message_id: id, date: 1797151000 + id, chat, from: actor, text }
+    }), h.env);
+
+    await send(30, '/new');
+    await send(31, [
+      'Mẫu: Bó hồng mẫu QA',
+      'Giá: 400k',
+      'Page',
+      '• QA KHÁCH YEAR',
+      '• 0900000000',
+      '• Ngày & giờ nhận:',
+      '• 20/12/2027',
+      '• 15h',
+      '• Nhận tại shop / Địa chỉ nhận: 14/5 Đường Mẫu, Bình Thạnh'
+    ].join('\n'));
+
+    const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+    const draft = drafts[drafts.__active];
+    assert.equal(draft.fields.date, '2027-12-20');
+    assert.equal(draft.fields.time, '15:00');
+    assert.equal(draft.fields.customer, 'QA KHÁCH YEAR');
+    assert.equal(draft.fields.address, '14/5 Đường Mẫu, Bình Thạnh');
+
+    const btn = getButtonCallbacks(h.sentMessages.at(-1)).find(b => b.text === 'Tạo đơn');
+    assert.ok(btn);
+    await workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: 32,
+      callback_query: { id: 'qa-year', from: actor, message: { message_id: 31, chat }, data: btn.callback_data }
+    }), h.env);
+    const finalDrafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+    assert.equal(finalDrafts[finalDrafts.__active].deliveryDateCheck, 'matched');
+    assert.equal(h.opsCalls.find(c => c.name === 'createOrder').payload.order.order_date, '2027-12-20');
+  });
+
+  test('separate paid card after photo, date edit, shipping edit preserves photo, 280k+10k and AI ' + aiMode, async () => {
+    const { workerMod, d1Mod } = await loadModules();
+    const geminiFetcher = () => {
+      if (aiMode === 'unavailable') return new Response('', { status: 503 });
+      if (aiMode === 'empty') return makeSseResponse({});
+      return makeSseResponse({
+        flower: 'Bó ly nhuộm 1 bông',
+        customer: 'QA KHÁCH SEPARATE',
+        phone: '0900000000',
+        date: '13/12',
+        time: '13:00',
+        address: '14/5 Đường Mẫu, Bình Thạnh',
+        flowerTotal: 280000,
+        orderSource: 'Page/IG',
+        evidence: { date: 'Ngày & giờ nhận: 13/12', time: '13h', address: '14/5 Đường Mẫu, Bình Thạnh' }
+      });
+    };
+    const h = createBotHarness({ deliveryContext: true, nowIso: '2026-12-13T16:00:00+07:00', geminiFetcher });
+    let seq = 7000;
+    const send = async payload => {
+      seq++;
+      await workerMod.handleTelegramWebhook(makeWebhookReq({
+        update_id: seq,
+        message: { message_id: seq, date: 1797152000 + seq, from: { id: OWNER_ID }, chat: { id: OWNER_ID, type: 'private' }, ...payload }
+      }), h.env);
+      const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+      return drafts[drafts.__active];
+    };
+
+    const initial = await send({
+      photo: [{ file_id: 'qa-paid-card-photo', file_unique_id: 'qa-paid-unique' }],
+      caption: [
+        'Mẫu: Bó ly nhuộm 1 bông',
+        'Bankfull 280k',
+        'Page',
+        '• QA KHÁCH SEPARATE',
+        '• 0900000000',
+        '• Ngày & giờ nhận: 13/12',
+        '• 13h',
+        '• Nhận tại shop / Địa chỉ nhận: 14/5 Đường Mẫu, Bình Thạnh'
+      ].join('\n')
+    });
+    assert.equal(initial.sampleRefs.length, 1);
+    assert.equal(initial.fields.date, '2026-12-13');
+    assert.match(h.sentMessages.at(-1).text, /Giờ nhận 13:00 ngày 13\/12\/2026 đã qua/);
+
+    const amendedDate = await send({ text: 'Ngày nhận: 21/12/2026' });
+    assert.equal(amendedDate.fields.date, '2026-12-21');
+    const amendedShip = await send({ text: 'Giao nhận: Ghé lấy' });
+    assert.equal(amendedShip.fields.shipping, 'Ghé lấy');
+
+    const cardContent = 'From QA A\nBó hoa mẫu này là lời chúc thử hôm nay. Chúc mọi việc tốt đẹp!\nTo QA B';
+    const callsBeforeCard = h.geminiCalls.length;
+    const afterCard = await send({ text: '• Lấy Thiệp (+10k):\n\n\n' + cardContent });
+    assert.equal(h.geminiCalls.length, callsBeforeCard, 'Standalone card message must not invoke Gemini');
+    assert.equal(afterCard.id, initial.id);
+    assert.equal(afterCard.sampleRefs.length, 1);
+    assert.equal(afterCard.fields.date, '2026-12-21');
+    assert.equal(afterCard.fields.shipping, 'Ghé lấy');
+    assert.equal(afterCard.fields.address, '14/5 Đường Mẫu, Bình Thạnh');
+    assert.equal(afterCard.fields.card, true);
+    assert.equal(afterCard.fields.cardQty, 1);
+    assert.equal(afterCard.fields.cardText, cardContent);
+
+    const btn = getButtonCallbacks(h.sentMessages.at(-1)).find(b => b.text === 'Tạo đơn');
+    assert.ok(btn);
+    await workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: ++seq,
+      callback_query: { id: 'qa-sep-paid', from: { id: OWNER_ID }, message: { message_id: seq - 1, chat: { id: OWNER_ID, type: 'private' } }, data: btn.callback_data }
+    }), h.env);
+
+    const creates = h.opsCalls.filter(c => c.name === 'createOrder');
+    assert.equal(creates.length, 1);
+    assert.equal(creates[0].payload.order.order_date, '2026-12-21');
+    assert.equal(creates[0].payload.order.card, true);
+    assert.equal(creates[0].payload.order.card_qty, 1);
+    assert.equal(creates[0].payload.order.card_text, cardContent);
+    assert.equal(creates[0].payload.order.payment, 'Đã thanh toán đủ tiền hoa (Full)');
+    assert.equal(h.opsCalls.filter(c => c.name === 'getOrder').length, 1);
+    const confirmReply = h.sentMessages.at(-1).text;
+    assert.match(confirmReply, /280\.000 đ \(Tổng: 290\.000 đ\)/);
+    assert.match(confirmReply, /Đã thu:<\/b> 280\.000 đ · <b>Còn thu:<\/b> 10\.000 đ/);
+  });
+}

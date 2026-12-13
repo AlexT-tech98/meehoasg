@@ -1,8 +1,9 @@
 const DATE_TOKEN = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)\b/g;
-const DATE_LABEL = /^(?:(?:sửa|đổi|chốt|xác nhận)\s+)?(?:ngày(?:\s+(?:nhận|giao|lấy)(?:\s+hoa)?)?|date)(?:\s*[:=]\s*|\s+)/iu;
-const ADDRESS_LABEL = /(?:^|[;,\s]\s*)(?:địa chỉ|đc|d\/c|số nhà|giao (?:tại|đến))\s*:?\s*/iu;
+const DATE_LABEL = /^(?:(?:sửa|đổi|chốt|xác nhận)\s+)?(?:(?:ngày(?:\s*(?:&|và|\/)?\s*giờ)?|thời\s*gian)(?:\s+(?:nhận|giao|lấy)(?:\s+hoa)?)?|date)(?:\s*[:：=]\s*|\s+)/iu;
+const BARE_DATE_LABEL = /^(?:(?:sửa|đổi|chốt|xác nhận)\s+)?(?:(?:ngày(?:\s*(?:&|và|\/)?\s*giờ)?|thời\s*gian)(?:\s+(?:nhận|giao|lấy)(?:\s+hoa)?)?|date)\s*[:：=]?\s*$/iu;
+const ADDRESS_LABEL = /(?:^|[;,\s]\s*)(?:địa chỉ(?:\s+(?:nhận|giao(?:\s+hàng)?))?|đc|d\/c|số nhà|giao (?:tại|đến))\s*:?\s*/iu;
 const ADDRESS_HINT = /(?:(?:^|[^\p{L}])(?:đường|phường|quận|hẻm|ngõ|chung cư|hcm)(?=$|[^\p{L}])|(?:^|\s)[pq]\s*\.\s*\d)/iu;
-const NON_DELIVERY_LINE = /^(?:ghi chú|lưu ý|thiệp|banner|tag|note|sđt|điện thoại)\s*:/iu;
+const NON_DELIVERY_LINE = /^(?:ghi chú|lưu ý|(?:(?:lấy|thêm|kèm|đặt|nội dung)\s+)?thiệp(?:\s*\([^)]*\))?|banner|tag(?:\s*note(?:\s*free)?)?|note|sđt|điện thoại)\s*[:：]/iu;
 const RELATIVE = /^(?:ngày\s+)?(?:hôm nay|ngày mai|mai)$/iu;
 
 export function isCanonicalDeliveryDate(value) {
@@ -12,9 +13,10 @@ export function isCanonicalDeliveryDate(value) {
 }
 
 function localDate(referenceDate, delta = 0) {
+  const validRef = referenceDate && Number.isFinite(+new Date(referenceDate)) ? new Date(referenceDate) : new Date();
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit'
-  }).formatToParts(referenceDate);
+  }).formatToParts(validRef);
   const part = type => parts.find(p => p.type === type).value;
   return new Date(Date.UTC(+part('year'), +part('month') - 1, +part('day') + delta)).toISOString().slice(0, 10);
 }
@@ -34,12 +36,22 @@ export function groundedDeliveryDate(value, referenceDate) {
 }
 
 const normalize = s => String(s || '').toLocaleLowerCase('vi').replace(/\s+/gu, ' ').trim();
+const stripBullets = s => String(s || '').replace(/^[ \t]*[-*•]\s*/gmu, '');
 
 function candidateSpans(text) {
   const spans = [];
+  let pendingDateLabel = false;
   for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || NON_DELIVERY_LINE.test(line)) continue;
+    const line = raw.trim().replace(/^[-*•]\s*/, '').trim();
+    if (!line) continue;
+    if (NON_DELIVERY_LINE.test(line)) {
+      pendingDateLabel = false;
+      continue;
+    }
+    if (BARE_DATE_LABEL.test(line)) {
+      pendingDateLabel = true;
+      continue;
+    }
     const label = line.match(DATE_LABEL);
     const addressIndex = line.search(ADDRESS_LABEL);
     const implicitAddress = line.search(/[,;]\s*\d{1,5}\/\d{1,5}\s+\p{L}.*$/u);
@@ -51,14 +63,23 @@ function candidateSpans(text) {
       // Explicit address labels have already been excluded from the slice.
     } else if (ADDRESS_HINT.test(head) || /^\d{1,5}[/-]\d{1,5}\s+(?!(?:giao|nhận|lấy|lúc|sáng|chiều|tối)\b)\p{L}[\p{L}\s,.-]*$/iu.test(head)) {
       // Unlabelled slash house numbers and address blocks do not establish a date.
+      pendingDateLabel = false;
       continue;
     }
+    const lineSpans = [];
     for (const m of delivery.matchAll(DATE_TOKEN)) {
-      spans.push({ token: m[0], line: head, labelled: Boolean(label) });
+      lineSpans.push({ token: m[0], line: head, labelled: Boolean(label || pendingDateLabel) });
     }
     const rel = delivery.match(/\b(?:hôm nay|ngày mai)\b/iu)?.[0] ||
       (RELATIVE.test(delivery.trim()) ? delivery.trim() : null);
-    if (rel) spans.push({ token: rel, line: head, labelled: Boolean(label) });
+    if (rel) lineSpans.push({ token: rel, line: head, labelled: Boolean(label || pendingDateLabel) });
+    spans.push(...lineSpans);
+    if (lineSpans.length > 0) {
+      pendingDateLabel = false;
+    } else if (pendingDateLabel) {
+      const isTimeOnly = /^(?:\d{1,2}\s*[hH:]\s*(?:\d{2})?|(?:\d{1,2}\s*[-–]\s*\d{1,2}\s*[hH]))$/.test(head);
+      if (!isTimeOnly) pendingDateLabel = false;
+    }
   }
   return spans;
 }
@@ -76,10 +97,12 @@ export function chooseDeliveryDate({ text, aiDate, aiQuote, previousDate, previo
   if (previousDate && preserveExisting) return { date: previousDate, uncertain: previousUncertain };
   if (conflict || (spans.length && !choices.size)) return { uncertain: true };
   const aiNormalized = groundedDeliveryDate(aiDate, referenceDate);
-  const quote = normalize(aiQuote);
+  const normSource = normalize(stripBullets(text));
+  const quote = normalize(stripBullets(aiQuote));
   const grounded = quote && spans.some(s => {
     const line = normalize(s.line);
-    return line.includes(quote) && quote.includes(normalize(s.token)) &&
+    const lineMatches = line.includes(quote) || (quote.includes(line) && normSource.includes(quote));
+    return lineMatches && quote.includes(normalize(s.token)) &&
       groundedDeliveryDate(s.token, referenceDate) === aiNormalized;
   });
   if (aiNormalized && grounded && !previousDate) return { date: aiNormalized };
