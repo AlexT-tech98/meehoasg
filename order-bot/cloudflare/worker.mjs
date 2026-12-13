@@ -2209,6 +2209,10 @@ export async function handleTelegramWebhook(request, rawEnv) {
     const warnings = mergedText.warnings;
     const aiNotice = mergedText.aiNotice || null;
 
+    if (isOutOfOrder && standaloneCardText(rawText) !== null) {
+      await replyTg(env, chatId, 'Đã giữ nội dung nháp mới hơn.');
+      return;
+    }
     if (isOutOfOrder && changes?.length) {
       // If an older message arrives after a newer message, do NOT overwrite fields that are already set
       changes = changes.filter(c => (!deliveryContextEnabled(env) || c.field !== 'date') &&
@@ -2377,9 +2381,43 @@ function deliveryContextEnabled(env) {
   return String(env?.DELIVERY_CONTEXT_AI_PRIMARY ?? '') === 'true';
 }
 
+// An explicitly headed card message is one literal value. A line inside it may
+// look exactly like an order field, a date, or a shipping instruction.
+function standaloneCardText(text) {
+  const match = /^(?:nội dung thiệp|thiệp)[ \t]*[:：][ \t]*([\s\S]*)$/iu.exec(text);
+  if (!match || !text.includes('\n')) return null;
+  return match[1].trim() || null;
+}
+
+function explicitShippingChoices(text) {
+  const choices = new Set();
+  for (const line of text.split('\n')) {
+    const label = /^(?:giao nhận|hình thức(?: giao nhận)?|vận chuyển|shipping|ship)\s*:\s*(.*)$/iu.exec(line.trim());
+    const value = label ? label[1] : line.trim();
+    for (const part of value.split(/\s*(?:\/|;|,|\s+hoặc\s+|\s+và\s+)\s*/iu)) {
+      if (/^(?:ghé lấy|nhận tại (?:shop|tiệm)|tự qua lấy)$/iu.test(part)) choices.add('Ghé lấy');
+      if (/^(?:shop book ship|shop giao|giao tận nơi)$/iu.test(part)) choices.add('Shop book ship');
+      if (/^(?:khách tự book|tự book)$/iu.test(part)) choices.add('Khách tự book');
+    }
+  }
+  return choices;
+}
+
 async function analyzeIncomingOrder(baseDraft, text, env, opsRules, userId, options = {}) {
   const referenceDate = options.referenceDate || resolveReferenceDate(env);
   const deliveryAiPrimary = deliveryContextEnabled(env);
+  const cardText = standaloneCardText(text);
+  if (cardText !== null) {
+    if (options.preserveExisting && baseDraft.fields?.cardText) return { draft: baseDraft, changes: [], warnings: [] };
+    const changes = [{ field: 'cardText', value: cardText }];
+    return { draft: { ...baseDraft, fields: { ...baseDraft.fields, cardText },
+      history: [...(baseDraft.history || []), { at: new Date().toISOString(), changes }],
+      version: getDraftVersion(baseDraft) + 1 }, changes, warnings: [] };
+  }
+  const normalized = text.replace(/^([ \t]*(?:[-•*]\s*)?)nhận tại shop\s*\/\s*địa chỉ nhận[ \t]*[:：]/gimu, '$1Địa chỉ:');
+  const compositeLabel = normalized !== text;
+  text = normalized;
+  const shippingChoices = explicitShippingChoices(text);
   let precomputedAi;
   if (deliveryAiPrimary && env?.GEMINI_API_KEY && String(text || '').trim().length >= 5) {
     try {
@@ -2392,8 +2430,27 @@ async function analyzeIncomingOrder(baseDraft, text, env, opsRules, userId, opti
     }
   }
   const structured = options.structured || applyFields(baseDraft, text, { rules: opsRules, referenceDate });
-  return mergeAiFallback(baseDraft, text, structured, env, opsRules, userId,
+  const result = await mergeAiFallback(baseDraft, text, structured, env, opsRules, userId,
     { ...options, referenceDate, deliveryAiPrimary, precomputedAi });
+  if (options.preserveExisting) return result;
+  const reason = 'Có nhiều lựa chọn giao nhận. Bạn chọn hình thức nào?';
+  const unresolved = baseDraft.uncertainFields?.shipping === reason && !shippingChoices.size;
+  if (shippingChoices.size > 1 || unresolved) {
+    result.draft.fields = { ...result.draft.fields };
+    if (baseDraft.fields?.shipping) result.draft.fields.shipping = baseDraft.fields.shipping;
+    else delete result.draft.fields.shipping;
+    result.draft.uncertainFields = { ...result.draft.uncertainFields, shipping: reason };
+    result.changes = result.changes.filter(c => c.field !== 'shipping');
+    result.changes.push({ field: 'shipping', uncertain: true, reason });
+  } else if (shippingChoices.size || (compositeLabel && structured.changes.some(c => c.field === 'shipping'))) {
+    const shipping = shippingChoices.values().next().value || structured.draft.fields.shipping;
+    result.draft.fields = { ...result.draft.fields, shipping };
+    result.draft.uncertainFields = { ...result.draft.uncertainFields };
+    delete result.draft.uncertainFields.shipping;
+    result.changes = result.changes.filter(c => c.field !== 'shipping');
+    result.changes.push({ field: 'shipping', value: shipping });
+  }
+  return result;
 }
 
 function applyDeliveryDecision(result, baseDraft, text, options, aiRes = null) {

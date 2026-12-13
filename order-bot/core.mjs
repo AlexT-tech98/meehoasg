@@ -919,7 +919,8 @@ export function draftSummary(draft, rules = DEFAULT_OPS_ORDER_RULES, options = {
 
   const cQty = Math.max(1, Number(f.cardQty) || 1);
   const bQty = Math.max(1, Number(f.bannerQty) || 1);
-  if (f.card || f.cardText) lines.push(`Thiệp (${cQty}): ${f.cardText || '(chưa ghi nội dung)'} (+${(cQty * 10000).toLocaleString('vi')} đ)`);
+  if (!f.card && f.cardText) lines.push(`Nội dung thiệp: ${f.cardText}`);
+  if (f.card) lines.push(`Thiệp (${cQty}): ${f.cardText || '(chưa ghi nội dung)'} (+${(cQty * 10000).toLocaleString('vi')} đ)`);
   if (f.banner || f.bannerText) lines.push(`Banner (${bQty}): ${f.bannerText || '(chưa ghi nội dung)'} (+${(bQty * 35000).toLocaleString('vi')} đ)`);
   if (f.charmFee) lines.push(`Phí charm: ${Number(f.charmFee).toLocaleString('vi')} đ${f.charmText ? ' (' + f.charmText + ')' : ''}`);
   if (f.paperFee) lines.push(`Phí giấy: ${Number(f.paperFee).toLocaleString('vi')} đ${f.paperText ? ' (' + f.paperText + ')' : ''}`);

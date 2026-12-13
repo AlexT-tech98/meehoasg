@@ -877,3 +877,82 @@ test('photo caption without a date asks once and cannot create; bare owner corre
   assert.equal(create.length, 1);
   assert.equal(create[0].payload.order.date, '2026-12-11');
 });
+
+for (const aiMode of ['empty', 'unavailable']) {
+  test('standalone card preserves the amended draft and shipping choices with AI ' + aiMode, async () => {
+    const { workerMod, d1Mod } = await loadModules();
+    const h = createBotHarness({ deliveryContext: true, nowIso: '2026-12-13T10:00:00+07:00',
+      geminiFetcher: () => aiMode === 'empty' ? makeSseResponse({}) : new Response('', { status: 503 }) });
+    let seq = 6000;
+    const send = async payload => {
+      seq++;
+      await workerMod.handleTelegramWebhook(makeWebhookReq({ update_id: seq,
+        message: { message_id: seq, date: 1797130800 + seq, from: { id: OWNER_ID },
+          chat: { id: OWNER_ID, type: 'private' }, ...payload } }), h.env);
+      const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+      return drafts[drafts.__active];
+    };
+    const initial = await send({ photo: [{ file_id: 'qa-card-photo', file_unique_id: 'qa-unique' }],
+      caption: 'Khách: Khách QA\nHoa: Bó hồng QA\nGiá: 400k\nNgày nhận: 13/12/2026\nGiờ: 13h\nGiao nhận: Ghé lấy\nNguồn: Zalo' });
+    assert.equal(initial.sampleRefs.length, 1);
+    await send({ text: 'Ngày nhận: 14/12/2026' });
+    const addr = '14/5 Đường Mẫu, Bình Thạnh';
+    const label = 'Nhận tại shop / Địa chỉ nhận: ' + addr;
+    const before = await send({ text: label });
+    assert.equal(before.fields.shipping, 'Shop book ship');
+    assert.equal(before.fields.address, addr);
+    assert.equal(before.fields.date, '2026-12-14');
+    const content = 'From: Người Gửi QA\nBó hoa mẫu chúc bạn hôm nay thật vui.\nTo: Người Nhận QA';
+    const calls = h.geminiCalls.length;
+    const replies = h.sentMessages.length;
+    const after = await send({ text: 'Thiệp:\n' + content });
+    assert.equal(h.geminiCalls.length, calls);
+    assert.equal(h.sentMessages.length, replies + 1);
+    assert.equal(initial.id, after.id);
+    assert.deepEqual(after.fields, { ...before.fields, cardText: content });
+    assert.deepEqual(after.sampleRefs, before.sampleRefs);
+    assert.deepEqual(after.draftBillRefs, before.draftBillRefs);
+    assert.equal(getButtonCallbacks(h.sentMessages.at(-1)).filter(b => b.text === 'Tạo đơn').length, 1);
+    const pickup = await send({ text: 'Giao nhận: Ghé lấy\n' + label });
+    assert.equal(pickup.fields.shipping, 'Ghé lấy');
+    const conflict = await send({ text: 'Giao nhận: Ghé lấy\nGiao nhận: Shop book ship\n' + label });
+    assert.equal(conflict.fields.shipping, 'Ghé lấy');
+    assert.ok(conflict.uncertainFields.shipping);
+    assert.equal(getButtonCallbacks(h.sentMessages.at(-1)).some(b => b.text === 'Tạo đơn'), false);
+    assert.equal(h.sentMessages.at(-1).text.split(conflict.uncertainFields.shipping).length, 2);
+    await send({ text: '/confirm' });
+    assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 0);
+    const resolved = await send({ text: 'Giao nhận: Shop book ship' });
+    assert.equal(resolved.uncertainFields.shipping, undefined);
+    assert.equal(resolved.fields.shipping, 'Shop book ship');
+    await send({ text: '/confirm' });
+    const writes = h.opsCalls.filter(c => c.name === 'createOrder');
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].payload.order.order_date, '2026-12-14');
+    assert.equal(writes[0].payload.order.card_text, content);
+    assert.equal(h.opsCalls.filter(c => c.name === 'getOrder').length, 1);
+  });
+}
+
+test('C9 regression: one create button, one saved order and matching OPS readback', async () => {
+  const { workerMod, d1Mod } = await loadModules();
+  const h = createBotHarness({ deliveryContext: true, nowIso: '2026-12-13T16:00:00+07:00' });
+  const actor = { id: OWNER_ID };
+  const chat = { id: OWNER_ID, type: 'private' };
+  const send = (id, text) => workerMod.handleTelegramWebhook(makeWebhookReq({ update_id: id,
+    message: { message_id: id, chat, from: actor, text } }), h.env);
+  await send(10, '/new');
+  await send(11, 'Tên khách: QA MEEHOA BUTTON C9\nHoa: Bó hồng QA\nGiá: 400k\nNgày nhận: 23/12/2026\nGiờ: 15h\nGiao nhận: Shop book ship\nĐịa chỉ: 14/5 Đường Mẫu, Bình Thạnh\nNguồn: Facebook');
+  const buttons = getButtonCallbacks(h.sentMessages.at(-1)).filter(b => b.text === 'Tạo đơn');
+  assert.equal(buttons.length, 1);
+  const click = makeWebhookReq({ update_id: 12, callback_query: { id: 'qa-c9', from: actor,
+    message: { message_id: 11, chat }, data: buttons[0].callback_data } });
+  await workerMod.handleTelegramWebhook(click, h.env);
+  const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+  assert.equal(drafts[drafts.__active].deliveryDateCheck, 'matched');
+  const calls = h.opsCalls.filter(c => ['createOrder', 'getOrder'].includes(c.name));
+  assert.deepEqual(calls.map(c => c.name), ['createOrder', 'getOrder']);
+  assert.equal(calls[0].payload.order.order_date, '2026-12-23');
+  assert.equal(calls[0].payload.order.order_time, '15:00');
+  assert.equal(calls[0].payload.order.address, '14/5 Đường Mẫu, Bình Thạnh');
+});
