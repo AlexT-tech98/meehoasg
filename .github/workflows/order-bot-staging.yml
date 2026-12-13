@@ -22,7 +22,7 @@ jobs:
       - run: npm test
   deploy:
     needs: verify
-    if: github.ref == 'refs/heads/fix/bot-confirmed-delivery-date'
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/fix/bot-confirmed-delivery-date'
     environment: order-bot-staging
     runs-on: ubuntu-latest
     steps:
@@ -42,7 +42,7 @@ jobs:
           cd order-bot/cloudflare
           cfg=wrangler.toml
           api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name/schedules"
-          schedules() { curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api" | jq -e '.success and (.result | length == 0)' >/dev/null; }
+          schedules() { curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api" | jq -e '.success and (.result.schedules == [])' >/dev/null; }
           schedules
           npx --yes wrangler@4.173.1 deployments list --name "$name" --config "$cfg"
           cp "$cfg" temporary.toml
