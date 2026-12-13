@@ -86,7 +86,7 @@ function makeSseResponse(obj) {
   });
 }
 
-function createBotHarness({ geminiFetcher = null, nowIso = '2026-12-02T08:00:00+07:00', opsRules = null } = {}) {
+function createBotHarness({ geminiFetcher = null, nowIso = '2026-12-02T08:00:00+07:00', opsRules = null, deliveryContext = false, readBack = 'matching' } = {}) {
   const db = createMockD1();
   const r2 = createMockR2();
   const sentMessages = [];
@@ -94,6 +94,7 @@ function createBotHarness({ geminiFetcher = null, nowIso = '2026-12-02T08:00:00+
   const opsCalls = [];
   const geminiCalls = [];
   let orderSeq = 1;
+  const storedOrders = new Map();
 
   const env = {
     DB: db,
@@ -107,6 +108,7 @@ function createBotHarness({ geminiFetcher = null, nowIso = '2026-12-02T08:00:00+
     GEMINI_MODEL: 'gemini-4-hydrogen',
     GEMINI_OPTIONS: { maxRetries: 0, baseDelayMs: 0 },
     NOW_ISO: nowIso,
+    ...(deliveryContext ? { DELIVERY_CONTEXT_AI_PRIMARY: 'true' } : {}),
     GEMINI_FETCHER: async (url, opts = {}) => {
       geminiCalls.push({ url: String(url), body: JSON.parse(opts.body || '{}') });
       if (geminiFetcher) return geminiFetcher(url, opts);
@@ -147,6 +149,7 @@ function createBotHarness({ geminiFetcher = null, nowIso = '2026-12-02T08:00:00+
         if (body.name === 'createOrder') {
           const id = `MEE-TEST-${String(orderSeq++).padStart(4, '0')}`;
           const o = body.payload?.order || {};
+          storedOrders.set(id, { id, date: readBack === 'matching' ? o.date : readBack });
           return new Response(JSON.stringify({
             ok: true,
             orderId: id,
@@ -169,6 +172,11 @@ function createBotHarness({ geminiFetcher = null, nowIso = '2026-12-02T08:00:00+
               saleUsername: 'cmui'
             }
           }), { status: 200 });
+        }
+        if (body.name === 'getOrder') {
+          const order = storedOrders.get(body.payload?.orderId);
+          return readBack === 'unavailable' ? new Response('{}', { status: 503 })
+            : new Response(JSON.stringify({ ok: Boolean(order), order }), { status: 200 });
         }
         return new Response(JSON.stringify({ ok: false, message: 'Unsupported' }), { status: 400 });
       }
@@ -766,4 +774,106 @@ test('7. Full Paid still requires bill photo, rejects duplicate /confirm with sa
   assert.equal(submitted.status, 'submitted');
   assert.equal(submitted.fields.time, '10:00');
   assert.equal(submitted.fields.address, '13H-14H Hưng Phú phường 9 quận 8, HCM');
+});
+
+const incidentRef = new Date('2026-12-11T11:53:15+07:00');
+const fakeAddr = '14/5 Đường Mẫu, Bình Thạnh';
+
+test('delivery context rejects house-number evidence and bogus year; preserves explicitly selected date', async () => {
+  const { chooseDeliveryDate } = await import('../order-bot/cloudflare/delivery-context.mjs');
+  const check = extra => chooseDeliveryDate({ referenceDate: incidentRef, ...extra });
+  assert.deepEqual(check({ text: fakeAddr, aiDate: '2027-05-14', aiQuote: '14/5' }), { uncertain: true });
+  assert.deepEqual(check({ text: 'Giao 11/12 lúc 15h\nĐịa chỉ: ' + fakeAddr, aiDate: '2027-12-11', aiQuote: '11/12' }), { uncertain: true });
+  assert.equal(check({ text: 'Giao 11/12 lúc 15h\nĐịa chỉ: ' + fakeAddr, aiDate: '2026-12-11', aiQuote: '11/12' }).date, '2026-12-11');
+  assert.equal(check({ text: '11/12', previousUncertain: true }).date, '2026-12-11');
+  assert.equal(check({ text: 'Ngày nhận:11/12/2026', aiDate: '2027-12-11', aiQuote: '11/12/2026' }).date, '2026-12-11');
+  assert.equal(check({ text: 'Địa chỉ: ' + fakeAddr, previousDate: '2026-12-11', aiDate: '2027-05-14', aiQuote: '14/5' }).date, '2026-12-11');
+  assert.deepEqual(check({ text: 'Ngày nhận: 11/12/2026 hoặc 12/12/2026' }), { uncertain: true });
+  assert.deepEqual(check({ text: 'Ngày nhận: 30/02/2027' }), { uncertain: true });
+  assert.deepEqual(check({ text: 'Ngày nhận: 10/12' }), { uncertain: true });
+  assert.equal(check({ text: 'Ngày nhận: 04/01/2027' }).date, '2027-01-04');
+  assert.equal(check({ text: 'Giao 11/12 lúc 15h, ' + fakeAddr, aiDate: '2026-12-11', aiQuote: '11/12' }).date, '2026-12-11');
+  assert.equal(chooseDeliveryDate({ text: 'Ngày nhận: 1/1', referenceDate: new Date('2027-01-01T00:15:00+07:00') }).date, '2027-01-01');
+});
+
+for (const readBack of ['matching', '2027-12-11', 'unavailable']) {
+  test('one draft and one create; OPS readback ' + readBack, async () => {
+    const { workerMod, d1Mod } = await loadModules();
+    const h = createBotHarness({ deliveryContext: true, readBack, nowIso: incidentRef.toISOString(),
+      geminiFetcher: () => makeSseResponse({
+        date: '2027-12-11', time: '15:00', address: fakeAddr,
+        evidence: { date: '11/12/2026', time: '15h', address: fakeAddr }
+      })
+    });
+    const send = (seq, text) => workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: seq,
+      message: { message_id: seq, date: 1796964800 + seq, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text }
+    }), h.env);
+    const source = [
+      'tên khách: Khách Mẫu', 'sđt: 0901234567', 'hoa: Bó hồng mẫu', 'ngày nhận: 11/12/2026',
+      'giờ: 15h', 'giao nhận: Shop book ship', 'địa chỉ: ' + fakeAddr,
+      'giá: 400k', 'nguồn: Facebook'
+    ].join('\n');
+    await send(900, '/new');
+    h.sentMessages.length = 0;
+    await send(901, source);
+    assert.equal(h.geminiCalls.length, 1);
+    assert.equal(h.sentMessages.length, 1);
+    let drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+    let draft = drafts[drafts.__active];
+    assert.equal(draft.fields.date, '2026-12-11');
+    assert.equal(draft.fields.address, fakeAddr);
+    assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 0);
+    const confirm = getButtonCallbacks(h.sentMessages[0]).find(b => b.text === 'Tạo đơn');
+    assert.ok(confirm);
+    await workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: 902,
+      callback_query: { id: 'test-902', from: { id: OWNER_ID },
+        message: { message_id: 1, chat: { id: OWNER_ID, type: 'private' } },
+        data: confirm.callback_data }
+    }), h.env);
+    const calls = h.opsCalls.filter(c => ['createOrder', 'getOrder'].includes(c.name));
+    assert.deepEqual(calls.map(c => c.name), ['createOrder', 'getOrder']);
+    assert.equal(calls[0].payload.order.order_date, '2026-12-11');
+    assert.equal(calls[1].payload.orderId, 'MEE-TEST-0001');
+    const reply = h.sentMessages.at(-1).text;
+    assert.equal(reply.includes('TẠO ĐƠN THÀNH CÔNG'), readBack === 'matching');
+    if (readBack !== 'matching') {
+      assert.match(reply, /MEE-TEST-0001/);
+      assert.match(reply, /không tạo lại đơn/);
+    }
+    await send(903, '/confirm');
+    assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 1);
+    drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+    draft = drafts[drafts.__active];
+    assert.equal(draft.deliveryDateCheck, readBack === 'matching' ? 'matched' : readBack === 'unavailable' ? 'unverified' : 'mismatch');
+  });
+}
+
+test('photo caption without a date asks once and cannot create; bare owner correction survives AI', async () => {
+  const { workerMod, d1Mod } = await loadModules();
+  const h = createBotHarness({ deliveryContext: true, nowIso: incidentRef.toISOString(),
+    geminiFetcher: () => makeSseResponse({ date: '2027-05-14', evidence: { date: '14/5' } }) });
+  const send = (seq, fields) => workerMod.handleTelegramWebhook(makeWebhookReq({
+    update_id: seq, message: { message_id: seq, date: 1796964800 + seq,
+      chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, ...fields }
+  }), h.env);
+  await send(910, { photo: [{ file_id: 'fixture-photo', file_unique_id: 'fixture-u' }], caption:
+    ['Khách: Lan Mẫu', 'Hoa: Bó hồng', 'Giá: 400k', 'Giờ: 15h', 'Địa chỉ: ' + fakeAddr, 'Nguồn: Facebook'].join('\n')
+  });
+  assert.equal(h.geminiCalls.length, 1);
+  assert.equal(h.sentMessages.length, 1);
+  assert.match(h.sentMessages[0].text, /Ngày nhận chưa rõ/);
+  assert.ok(!getButtonCallbacks(h.sentMessages[0]).some(b => b.text === 'Tạo đơn'));
+  await send(911, { text: '/confirm' });
+  assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, 0);
+  await send(912, { text: '11/12' });
+  await send(913, { text: 'Địa chỉ: ' + fakeAddr });
+  const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+  assert.equal(drafts[drafts.__active].fields.date, '2026-12-11');
+  assert.equal(drafts[drafts.__active].fields.address, fakeAddr);
+  await send(914, { text: '/confirm' });
+  const create = h.opsCalls.filter(c => c.name === 'createOrder');
+  assert.equal(create.length, 1);
+  assert.equal(create[0].payload.order.date, '2026-12-11');
 });

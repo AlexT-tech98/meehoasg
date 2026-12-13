@@ -74,7 +74,7 @@ import {
   bytesToBase64
 } from './telegram.mjs';
 
-import { callCreateOrder, syncOrderPaymentToOps, fetchOpsOrderRules, getCachedOpsOrderRules, clearOpsOrderRulesCache, buildOpsHeaders, checkOpsHealth, isSupabaseOpsUrl } from './ops-client.mjs';
+import { callCreateOrder, callGetOrder, syncOrderPaymentToOps, fetchOpsOrderRules, getCachedOpsOrderRules, clearOpsOrderRulesCache, buildOpsHeaders, checkOpsHealth, isSupabaseOpsUrl } from './ops-client.mjs';
 import {
   extractFieldsWithGeminiDetailed,
   sanitizeAiFields,
@@ -82,6 +82,8 @@ import {
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_TIMEOUT_MS
 } from './gemini.mjs';
+
+import { chooseDeliveryDate, isCanonicalDeliveryDate } from './delivery-context.mjs';
 
 const DEFAULT_ALLOWED_USER_ID = 5252724920;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -1997,10 +1999,9 @@ export async function handleTelegramWebhook(request, rawEnv) {
         const opsRules = getCachedOpsOrderRules(env.OPS_API_URL || 'https://meehoasg-ops-staging.meehoasg.workers.dev/api-core', env.OPS_TOKEN || '');
         if (caption && !isBill) {
           const prevDraftSnapshot = drafts[drafts.__active];
-          const mergedRes = await mergeAiFallback(
+          const mergedRes = await analyzeIncomingOrder(
             prevDraftSnapshot,
             caption,
-            applyFields(prevDraftSnapshot, caption, { rules: opsRules, referenceDate }),
             env,
             opsRules,
             userId,
@@ -2175,7 +2176,12 @@ export async function handleTelegramWebhook(request, rawEnv) {
       return;
     }
     if (draft.status === 'submitted') {
-      await replyTg(env, chatId, '⚠️ Đơn này đã được tạo thành công trên OPS. Gõ /new để tạo đơn mới.');
+      if (['mismatch', 'unverified', 'pending'].includes(draft.deliveryDateCheck)) {
+        await replyTg(env, chatId, '⚠️ Chưa xác minh được ngày nhận của đơn ' + draft.opsOrderId +
+          '. Kiểm tra đúng mã này trên OPS, không tạo lại đơn.');
+      } else {
+        await replyTg(env, chatId, '⚠️ Đơn này đã được tạo thành công trên OPS. Gõ /new để tạo đơn mới.');
+      }
       return;
     }
 
@@ -2190,10 +2196,9 @@ export async function handleTelegramWebhook(request, rawEnv) {
 
     // Apply structured fields via core applyFields against cached/default OPS validation rules
     const opsRules = getCachedOpsOrderRules(env.OPS_API_URL || 'https://meehoasg-ops-staging.meehoasg.workers.dev/api-core', env.OPS_TOKEN || '');
-    const mergedText = await mergeAiFallback(
+    const mergedText = await analyzeIncomingOrder(
       draft,
       rawText,
-      applyFields(draft, rawText, { rules: opsRules, referenceDate }),
       env,
       opsRules,
       userId,
@@ -2206,7 +2211,8 @@ export async function handleTelegramWebhook(request, rawEnv) {
 
     if (isOutOfOrder && changes?.length) {
       // If an older message arrives after a newer message, do NOT overwrite fields that are already set
-      changes = changes.filter(c => !draft.fields[c.field] || String(draft.fields[c.field]).trim() === '');
+      changes = changes.filter(c => (!deliveryContextEnabled(env) || c.field !== 'date') &&
+        (!draft.fields[c.field] || String(draft.fields[c.field]).trim() === ''));
       if (changes.length === 0) {
         await replyTg(env, chatId, 'ℹ️ Đã nhận tin nhắn gửi trước đó nhưng các thông tin này đã được cập nhật bởi tin nhắn mới hơn.');
         return;
@@ -2367,6 +2373,58 @@ function quoteOverlapsHouseNumberHInText(quote, sourceText) {
   return false;
 }
 
+function deliveryContextEnabled(env) {
+  return String(env?.DELIVERY_CONTEXT_AI_PRIMARY ?? '') === 'true';
+}
+
+async function analyzeIncomingOrder(baseDraft, text, env, opsRules, userId, options = {}) {
+  const referenceDate = options.referenceDate || resolveReferenceDate(env);
+  const deliveryAiPrimary = deliveryContextEnabled(env);
+  let precomputedAi;
+  if (deliveryAiPrimary && env?.GEMINI_API_KEY && String(text || '').trim().length >= 5) {
+    try {
+      precomputedAi = await extractFieldsWithGeminiDetailed(
+        env.GEMINI_API_KEY, text, env.GEMINI_MODEL, resolveGeminiFetcher(env),
+        env.GEMINI_TIMEOUT_MS, env.GEMINI_OPTIONS || {}
+      );
+    } catch (err) {
+      precomputedAi = { ok: false, model: env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL, error: err?.name || 'NETWORK_ERROR' };
+    }
+  }
+  const structured = options.structured || applyFields(baseDraft, text, { rules: opsRules, referenceDate });
+  return mergeAiFallback(baseDraft, text, structured, env, opsRules, userId,
+    { ...options, referenceDate, deliveryAiPrimary, precomputedAi });
+}
+
+function applyDeliveryDecision(result, baseDraft, text, options, aiRes = null) {
+  if (!options.deliveryAiPrimary || !result.draft) return result;
+  const baseFields = baseDraft?.fields || {};
+  const previousUncertain = baseDraft?.uncertainFields?.date;
+  const decision = chooseDeliveryDate({
+    text, aiDate: aiRes?.fields?.date, aiQuote: aiRes?.evidence?.date,
+    previousDate: baseDraft?.deliveryDateReviewed && isCanonicalDeliveryDate(baseFields.date) ? baseFields.date : null,
+    previousUncertain, referenceDate: options.referenceDate, preserveExisting: options.preserveExisting
+  });
+  const fields = { ...result.draft.fields };
+  const uncertainFields = { ...result.draft.uncertainFields };
+  const otherChanges = (result.changes || []).filter(c => c.field !== 'date');
+  if (decision.date) fields.date = decision.date;
+  else delete fields.date;
+  if (decision.uncertain) uncertainFields.date = 'Ngày nhận chưa rõ. Bạn muốn nhận ngày nào?';
+  else delete uncertainFields.date;
+  const dateChanged = Boolean(decision.date) !== Boolean(baseDraft?.deliveryDateReviewed) ||
+    (fields.date || '') !== (baseFields.date || '') ||
+    (uncertainFields.date || '') !== (previousUncertain || '');
+  return {
+    ...result,
+    draft: {
+      ...result.draft, fields, uncertainFields, deliveryDateReviewed: Boolean(decision.date),
+      ...(dateChanged ? { version: Math.max(getDraftVersion(result.draft), getDraftVersion(baseDraft) + 1) } : {})
+    },
+    changes: [...otherChanges, ...(dateChanged ? [{ field: 'date', value: fields.date || '', uncertain: Boolean(decision.uncertain), source: decision.owner ? 'owner' : 'checked' }] : [])]
+  };
+}
+
 /**
  * Run Gemini AI fallback on top of the deterministic parser for photo captions, text, and /reparse.
  * - Preserves all previously confirmed fields unless explicit edit intent is active (and not disabled via preserveExisting).
@@ -2375,6 +2433,11 @@ function quoteOverlapsHouseNumberHInText(quote, sourceText) {
  * - When AI fails after retries/budget, preserves pendingAiText + lastAiError on the draft and returns an actionable aiNotice.
  */
 export async function mergeAiFallback(baseDraft, text, structured, env, opsRules, userId = null, options = {}) {
+  const result = await mergeAiFields(baseDraft, text, structured, env, opsRules, userId, options);
+  return applyDeliveryDecision(result, baseDraft, text, options, result.aiResult?.ok ? result.aiResult : null);
+}
+
+async function mergeAiFields(baseDraft, text, structured, env, opsRules, userId, options) {
   const result = structured || { draft: baseDraft, changes: [], warnings: [] };
   if (!env?.GEMINI_API_KEY || !text || String(text).trim().length < 5) {
     return { ...result, aiNotice: null, aiResult: null };
@@ -2386,7 +2449,7 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
   const stillMissing = AI_FILLABLE_FIELDS.filter(f => isBlankField(after?.fields?.[f]));
   const ambiguity = detectDateTimeAddressAmbiguity(text, result, after);
 
-  if (!ambiguity.needsAiReview) {
+  if (!options.deliveryAiPrimary && !ambiguity.needsAiReview) {
     if (result.changes?.length && stillMissing.length === 0 && !explicitEdit) {
       return { ...result, aiNotice: null, aiResult: null };
     }
@@ -2404,7 +2467,7 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
   let aiRes = null;
   let aiExtracted = null;
   try {
-    aiRes = await extractFieldsWithGeminiDetailed(
+    aiRes = options.precomputedAi ?? await extractFieldsWithGeminiDetailed(
       env.GEMINI_API_KEY,
       text,
       env.GEMINI_MODEL,
@@ -2558,7 +2621,7 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
     const isDateTimeAddr = field === 'date' || field === 'time' || field === 'address';
     const isStrictAmbiguity = ambiguity.reasons.some(r => r !== 'address_time_overlap');
     const isOverrideOrResolve = touched.has(field) || !isBlankField(after?.fields?.[field]) || Boolean(after?.uncertainFields?.[field]);
-    const requireEvidence = isOverrideOrResolve || (isDateTimeAddr && (isStrictAmbiguity || Boolean(aiEvidence)));
+    const requireEvidence = (options.deliveryAiPrimary && isDateTimeAddr) || isOverrideOrResolve || (isDateTimeAddr && (isStrictAmbiguity || Boolean(aiEvidence)));
 
     if (quote && !isEvidenceGroundedInText(quote, text)) {
       return { ok: false, reason: 'ungrounded_quote' };
@@ -2666,7 +2729,7 @@ export async function mergeAiFallback(baseDraft, text, structured, env, opsRules
     }
 
     if ((k === 'date' || k === 'time' || k === 'address') && vCheck.grounded) {
-      const shouldReevaluate = ambiguity.suspectFields.has(k) || Boolean(after?.uncertainFields?.[k]);
+      const shouldReevaluate = options.deliveryAiPrimary || ambiguity.suspectFields.has(k) || Boolean(after?.uncertainFields?.[k]);
       if (!shouldReevaluate) continue;
       if (k === 'address' && !isBlank) {
         const curAddr = String(after.fields.address || '');
@@ -2803,14 +2866,9 @@ async function handleReparseCommand(drafts, arg, env, userId, chatId) {
     ? applyFields(target, detBlankLines.join('\n'), { rules: opsRules, referenceDate })
     : { draft: target, changes: [], warnings: [] };
 
-  const merged = await mergeAiFallback(
-    target,
-    textToParse,
-    structuredForBlank,
-    env,
-    opsRules,
-    userId,
-    { preserveExisting: true, forceNotifyOnAiError: true, referenceDate }
+  const merged = await analyzeIncomingOrder(
+    target, textToParse, env, opsRules, userId,
+    { structured: structuredForBlank, preserveExisting: true, forceNotifyOnAiError: true, referenceDate }
   );
 
   const updated = merged.draft || target;
@@ -2870,6 +2928,15 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
     return;
   }
 
+  if (draft.status === 'submitted' && draft.opsOrderId &&
+      ['mismatch', 'unverified', 'pending'].includes(draft.deliveryDateCheck)) {
+    await replyTg(env, chatId, '⚠️ Chưa xác minh được ngày nhận của đơn ' + draft.opsOrderId +
+      '. Kiểm tra mã này trong OPS, không tạo lại đơn.', null, {
+      replyMarkup: buildPostSubmitReplyMarkup(draft)
+    });
+    return;
+  }
+
   // If order was already created on OPS but payment sync failed previously,
   // retry ONLY payment sync — NEVER call createOrder a second time.
   if (draft.status === 'submitted' && draft.opsOrderId && draft.paymentSynced === false) {
@@ -2914,6 +2981,13 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
     : opsRules;
 
   const referenceDate = resolveReferenceDate(env);
+  const dateGuard = deliveryContextEnabled(env);
+  const confirmedDeliveryDate = dateGuard ? draft.fields?.date : null;
+  if (dateGuard && (!draft.deliveryDateReviewed || !isCanonicalDeliveryDate(confirmedDeliveryDate) ||
+      (draft.confirmedDeliveryDate && draft.confirmedDeliveryDate !== confirmedDeliveryDate))) {
+    await replyTg(env, chatId, '⚠️ Ngày nhận chưa được kiểm tra hoặc khác lần gửi trước. Đơn chưa được gửi. Kiểm tra bản nháp và OPS; nếu chưa gửi lần nào, chỉ cần nhập lại ngày nhận.');
+    return;
+  }
   const confirmResult = cmdConfirm(drafts, '', effectiveConfirmRules, { referenceDate });
   if (confirmResult.reply !== '__CONFIRM__') {
     await replyTg(env, chatId, confirmResult.reply, null, {
@@ -2928,7 +3002,8 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
   // 2. Mark status confirming in D1
   drafts = transitionDraftStatus(drafts, draft.id, 'confirming', {
     confirmingAt: new Date().toISOString(),
-    requestId: confirmedDraft.requestId
+    requestId: confirmedDraft.requestId,
+    ...(dateGuard ? { confirmedDeliveryDate } : {})
   });
   if (env.DB) await saveDrafts(env.DB, userId, drafts);
 
@@ -3116,6 +3191,7 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
     // so createOrder can NEVER be called twice even if Step 2 or bill linking fails.
     drafts = transitionDraftStatus(drafts, draft.id, 'submitted', {
       opsOrderId: opsRes.orderId,
+      ...(dateGuard ? { deliveryDateCheck: 'pending' } : {}),
       submittedAt: new Date().toISOString(),
       paymentSynced,
       paymentSyncRequestId,
@@ -3264,6 +3340,31 @@ async function handleConfirmCommand(drafts, env, userId, chatId) {
     const mediaLine = fullPaidBillFiles.length > 0
       ? `<b>Ảnh:</b> ${sampleFiles.length} ảnh mẫu · ${fullPaidBillFiles.length} ảnh bill\n`
       : `<b>Ảnh mẫu:</b> ${sampleFiles.length} ảnh\n`;
+
+    if (dateGuard) {
+      const readback = await callGetOrder(opsUrl, opsToken, opsRes.orderId, fetcher, { opsApiKey });
+      const returnedDate = readback.order?.date ?? readback.order?.order_date ?? readback.order?.orderDate;
+      const dateFromOps = readback.ok && String(readback.order?.id || '') === String(opsRes.orderId) &&
+        isCanonicalDeliveryDate(returnedDate) ? returnedDate : null;
+      const deliveryDateCheck = !dateFromOps ? 'unverified'
+        : dateFromOps === confirmedDeliveryDate ? 'matched' : 'mismatch';
+      drafts = transitionDraftStatus(drafts, draft.id, 'submitted', { deliveryDateCheck, savedDeliveryDate: dateFromOps });
+      if (env.DB) {
+        await saveDrafts(env.DB, userId, drafts);
+        await logAudit(env.DB, userId, 'verifyDeliveryDate', draft.id, confirmedDraft.requestId, {
+          orderId: opsRes.orderId, expectedDate: confirmedDeliveryDate, savedDate: dateFromOps, result: deliveryDateCheck
+        });
+      }
+      if (deliveryDateCheck !== 'matched') {
+        const details = dateFromOps ? 'OPS đang lưu ' + formatDateVNDisplay(dateFromOps) : 'Chưa đọc được ngày đã lưu từ OPS';
+        await replyTg(env, chatId, '⚠️ Chưa xác nhận tạo đơn thành công. Mã đơn ' + opsRes.orderId +
+          '. Ngày đã chốt: ' + formatDateVNDisplay(confirmedDeliveryDate) + '. ' + details +
+          '. Mở đúng mã này trong OPS để kiểm tra; không tạo lại đơn.', null, {
+          replyMarkup: buildPostSubmitReplyMarkup(drafts[draft.id])
+        });
+        return;
+      }
+    }
 
     let successMsg = `✅ <b>TẠO ĐƠN THÀNH CÔNG TRÊN ${html(runtime.opsLabel.toUpperCase())}!</b>\n` +
       `<b>Mã đơn:</b> <code>${html(opsRes.orderId)}</code>\n` +
@@ -3684,10 +3785,9 @@ async function resolvePendingPhotoChoice(drafts, choice, env, userId, chatId) {
   const opsRules = getCachedOpsOrderRules(env.OPS_API_URL || 'https://meehoasg-ops-staging.meehoasg.workers.dev/api-core', env.OPS_TOKEN || '');
   let aiNotice = null;
   if (pending.caption) {
-    const mergedRes = await mergeAiFallback(
+    const mergedRes = await analyzeIncomingOrder(
       workingDrafts[targetDraft.id],
       pending.caption,
-      applyFields(workingDrafts[targetDraft.id], pending.caption, { rules: opsRules, referenceDate }),
       env,
       opsRules,
       userId,
