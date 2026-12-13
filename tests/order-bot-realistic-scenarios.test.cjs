@@ -169,7 +169,8 @@ test('Scenario 3: sequential forwards of photos and texts preserve order without
 // ---------------------------------------------------------------------------
 // Scenario 4: Khách đổi mẫu, ngày hoặc giờ (Customer amends order)
 // ---------------------------------------------------------------------------
-test('Scenario 4: customer amendments cleanly update fields while preserving prior history', async () => {
+test('Scenario 4: customer amendments cleanly update fields while preserving prior history', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-09T03:00:00Z') });
   const { handleUpdate, loadDrafts } = await getCore();
   const userId = 100004;
 
