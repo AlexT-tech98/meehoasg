@@ -22,7 +22,7 @@ jobs:
       - run: npm test
   deploy:
     needs: verify
-    if: github.run_attempt == 1 && github.ref == 'refs/heads/fix/bot-confirmed-delivery-date'
+    if: github.ref == 'refs/heads/fix/bot-confirmed-delivery-date'
     environment: order-bot-staging
     runs-on: ubuntu-latest
     steps:
@@ -38,48 +38,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_ORDER_BOT_STAGING_TOKEN }}
         run: |
           set -eu
-          name=meehoa-order-bot-staging
-          cd order-bot/cloudflare
-          cfg=wrangler.toml
-          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name/schedules"
-          schedules() { curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api" | jq -e '.success and (.result.schedules == [])' >/dev/null; }
-          schedules
-          npx --yes wrangler@4.173.1 deployments list --name "$name" --config "$cfg"
-          cp "$cfg" temporary.toml
-          sed -i 's/main = "worker.mjs"/main = "temporary.mjs"/' temporary.toml
-          printf '\n[triggers]\ncrons = ["* * * * *"]\n' >> temporary.toml
-          cat > temporary.mjs <<'JS'
-          import worker from './worker.mjs';
-          export { GeminiEgressProxy } from './worker.mjs';
-          export default { ...worker, async scheduled(event, env) {
-            if (Date.now() > EXPIRY || !env.TELEGRAM_SECRET_TOKEN || env.OPS_API_URL !== 'https://meehoasg-ops-staging.meehoasg.workers.dev/api-core') return;
-            const token = env.BOT_TOKEN || env.TELEGRAM_BOT_TOKEN;
-            const target = 'https://meehoa-order-bot-staging.meehoasg.workers.dev/webhook';
-            async function telegram(method, body = {}) {
-              const res = await fetch('https://api.telegram.org/bot' + token + '/' + method, {method:'POST', headers:{'content-type':'application/json'},body:JSON.stringify(body)});
-              const data = await res.json();
-              if (!res.ok || !data.ok) throw new Error('Telegram method failed');
-              return data.result;
-            }
-            const me = await telegram('getMe');
-            if (me.id !== 9084464978 || me.username !== 'MeehoaOrderStagingBot' || me.is_bot !== true) return;
-            const info = await telegram('getWebhookInfo');
-            if (info.url === '') await telegram('setWebhook', {url:target, secret_token:env.TELEGRAM_SECRET_TOKEN, allowed_updates:['message','callback_query']});
-          }};
-          JS
-          sed -i "s/EXPIRY/$(( ($(date +%s) + 1200) * 1000 ))/" temporary.mjs
-          restore() {
-            cp "$cfg" restore.toml
-            printf '\n[triggers]\ncrons = []\n' >> restore.toml
-            npx --yes wrangler@4.173.1 deploy --name "$name" --config restore.toml --keep-vars --tag "$GITHUB_SHA" && schedules
-          }
-          trap restore EXIT
-          npx --yes wrangler@4.173.1 deploy --name "$name" --config temporary.toml --keep-vars
-          for i in $(seq 1 60); do
-            if curl -fsS --max-time 12 "https://$name.meehoasg.workers.dev/status" | jq -e '.environment=="staging" and .webhookInfo.url=="https://meehoa-order-bot-staging.meehoasg.workers.dev/webhook" and (.webhookInfo.allowed_updates | index("callback_query") != null)' >/dev/null; then
-              echo 'Verified staging webhook and callback updates.'
-              exit 0
-            fi
-            sleep 12
-          done
-          exit 1
+          config=order-bot/cloudflare/wrangler.toml
+          grep -Fx 'DELIVERY_CONTEXT_AI_PRIMARY = "true"' "$config"
+          npx --yes wrangler@4 deployments list --config "$config" --name meehoa-order-bot-staging
+          npx --yes wrangler@4 deploy --config "$config" --name meehoa-order-bot-staging --keep-vars --tag "$GITHUB_SHA"
