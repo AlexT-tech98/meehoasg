@@ -1,0 +1,44 @@
+name: Order Bot staging
+on:
+  push:
+    branches: [fix/bot-confirmed-delivery-date]
+permissions:
+  contents: read
+concurrency:
+  group: order-bot-staging
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/fix/bot-confirmed-delivery-date'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/fix/bot-confirmed-delivery-date'
+    environment: order-bot-staging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Record previous deployment and deploy staging
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 1e6471cd334eaedfa609d98fa1442466
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_ORDER_BOT_STAGING_TOKEN }}
+        run: |
+          set -eu
+          config=order-bot/cloudflare/wrangler.toml
+          grep -Fx 'DELIVERY_CONTEXT_AI_PRIMARY = "true"' "$config"
+          npx --yes wrangler@4 deployments list --config "$config" --name meehoa-order-bot-staging
+          npx --yes wrangler@4 deploy --config "$config" --name meehoa-order-bot-staging --keep-vars --tag "$GITHUB_SHA"
