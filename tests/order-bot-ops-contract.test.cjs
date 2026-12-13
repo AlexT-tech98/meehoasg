@@ -376,7 +376,8 @@ test('Contract 4: R2 save failure or missing R2 binding rejects photo without mu
 // 5. Image Scale Near 5MB, R2-Only D1 Storage, Telegram Expiry Resilience, & R2 Read Failure
 // ---------------------------------------------------------------------------
 
-test('Contract 5: Multiple ~4.5MB images keep D1 JSON tiny, survive Telegram expiry via R2, and link bills cleanly without hitting 12MB HTTP limit', async () => {
+test('Contract 5: Multiple ~4.5MB images keep D1 JSON tiny, survive Telegram expiry via R2, and link bills cleanly without hitting 12MB HTTP limit', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-09T03:00:00Z') });
   const { handleTelegramWebhook } = await import('../order-bot/cloudflare/worker.mjs');
   const { loadDrafts } = await import('../order-bot/cloudflare/d1-store.mjs');
 
@@ -505,7 +506,8 @@ test('Contract 5: Multiple ~4.5MB images keep D1 JSON tiny, survive Telegram exp
   assert.equal(finalDrafts[finalDrafts.__active].status, 'submitted');
 });
 
-test('Contract 6: Missing or unreadable R2 object during /confirm aborts BEFORE calling OPS and preserves draft', async () => {
+test('Contract 6: Missing or unreadable R2 object during /confirm aborts BEFORE calling OPS and preserves draft', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-09T03:00:00Z') });
   const { handleTelegramWebhook } = await import('../order-bot/cloudflare/worker.mjs');
   const { loadDrafts } = await import('../order-bot/cloudflare/d1-store.mjs');
 
@@ -682,7 +684,8 @@ test('Contract 7: /cancel cleans up cancelled draft R2 images but NEVER deletes 
 // 7. HTML Escaping, Sanitized /status Diagnostics, & AI/Parser Anti-Guessing
 // ---------------------------------------------------------------------------
 
-test('Contract 8: HTML characters in customer/flower/order fields are escaped in Telegram HTML messages, and /status never leaks raw errors or IP', async () => {
+test('Contract 8: HTML characters in customer/flower/order fields are escaped in Telegram HTML messages, and /status never leaks raw errors or IP', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-09T03:00:00Z') });
   const workerMod = await import('../order-bot/cloudflare/worker.mjs');
   const { handleTelegramWebhook } = workerMod;
   const worker = workerMod.default;
