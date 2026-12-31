@@ -133,6 +133,7 @@ async function runCase(mods, botRoot, opsDirOrRoot, c, options = {}) {
     return new Response('Not found', { status: 404 });
   };
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // Fixed December caption fixtures; latency clock remains real.
     DB: h.db, MEDIA_R2: h.r2, BOT_TOKEN: 'fake_bot_token', OPS_TOKEN: h.opsToken,
     OPS_API_URL: 'https://meehoasg-ops-staging.meehoasg.workers.dev/api-core',
     OPS_SERVICE: { fetch: h.opsHandler }, TELEGRAM_SECRET_TOKEN: 'bench_secret',

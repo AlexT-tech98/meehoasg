@@ -71,6 +71,24 @@ test('increase invalidates Full Paid, preserves collected amount, new bill can r
  const b=await edit(a.row,{flowerTotal:600000});assert.equal(b.ok,true);assert.equal(b.row.full_paid,false);assert.match(b.row.payment,/500000/);
  const c=await edit(b.row,{}, {fullPaidRequested:true,newBillUrls:['supabase://settlement-bills/new.jpg']});assert.equal(c.row.full_paid,true);assert.equal(Number(c.row.full_paid_total),600000);
 });
+test('Full Paid invalidation + repeated edit preserves exact paid VND and 20000 card debt',async()=>{
+ const attrs={flowerTotal:1120000,shipping:'Shop book ship',shipFeeActive:'1',shipFee:64000,address:'Test address'};
+ const order=api.normalizeOperationOrder({...base(),...attrs},user);order.image_urls=['supabase://order-images/sample.jpg'];
+ const a=await create({}, {input:{order,fullPaidRequested:true,newBillUrls:['supabase://settlement-bills/bill.jpg']}});
+ assert.equal(a.ok,true);assert.equal(Number(a.row.full_paid_total),1184000);
+ const card={...attrs,card:true,cardQty:2,cardText:'Test card',payment:'Đã thanh toán toàn bộ đơn'};
+ const b=await edit(a.row,card);assert.equal(b.ok,true);assert.equal(b.row.full_paid,false);assert.equal(b.row.payment,'Đã thanh toán 1184000 đ');
+ const ui=fs.readFileSync('html','utf8');const vm=require('node:vm');const c={Intl};
+ vm.createContext(c);vm.runInContext(ui.slice(ui.indexOf('function paymentMoneyValue('),ui.indexOf('function paymentFields(')),c);
+ for(const label of [b.row.payment,'Đã thanh toán 1184000.00 đ']){
+  const dep=c.paymentMoneyValue(c.paymentAmountInput(label));assert.equal(dep,1184000);
+  const row=await current(a.orderId);
+  const d=await edit(row,{...card,payment:'Đã cọc '+new Intl.NumberFormat('vi-VN').format(dep)+' đ'});
+  assert.equal(d.ok,true);assert.equal(d.row.full_paid,false);assert.equal(d.row.payment,'Đã cọc 1.184.000 đ');
+  const money=(await db.query('select public.mee_ops_paid(o) as paid,public.mee_ops_debt(o) as debt from public.orders o where id=$1',[a.orderId])).rows[0];
+  assert.equal(Number(money.paid),1184000);assert.equal(Number(money.debt),20000);
+ }
+});
 test('invalid retained image cannot be attached to another order',async()=>{
  const a=await create();const r=await edit(a.row,{}, {order:{...api.normalizeOperationOrder(base(),user),image_urls:['supabase://order-images/foreign.jpg']}});assert.equal(r.code,'IMAGE_INVALID');
 });

@@ -336,6 +336,7 @@ describe('Production Readiness 1: Core Bot V1 Flow on Live-Equivalent PostgreSQL
       };
 
       const env = {
+        NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
         ENVIRONMENT: 'production',
         SERVICE_NAME: 'meehoa-order-bot',
         DB: botD1,
@@ -1117,6 +1118,7 @@ describe('Production Readiness 8: Bot Production Acceptance — 350k/200k Deposi
       };
 
       const env = {
+        NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
         ENVIRONMENT: 'production',
         SERVICE_NAME: 'meehoa-order-bot',
         DB: botD1,
@@ -1402,6 +1404,7 @@ describe('Production Readiness 9: Gemini API Free Quota/Overload (429/503) — K
       };
 
       const env = {
+        NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
         ENVIRONMENT: 'production',
         SERVICE_NAME: 'meehoa-order-bot',
         DB: botD1,

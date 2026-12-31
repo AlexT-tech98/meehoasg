@@ -420,6 +420,7 @@ test('Contract 5: Multiple ~4.5MB images keep D1 JSON tiny, survive Telegram exp
   };
 
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: r2,
     BOT_TOKEN: 'fake_bot_token',
@@ -535,6 +536,7 @@ test('Contract 6: Missing or unreadable R2 object during /confirm aborts BEFORE 
   };
 
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: r2,
     BOT_TOKEN: 'fake_bot_token',
@@ -736,6 +738,7 @@ test('Contract 8: HTML characters in customer/flower/order fields are escaped in
 
   // Test HTML escaping on /confirm success message
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: createMockR2(),
     BOT_TOKEN: 'fake_bot_token',
@@ -1406,6 +1409,7 @@ test('Contract 14: End-to-end Bot -> Real OPS Runtime records unpaid, partial de
   };
 
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: r2,
     BOT_TOKEN: 'fake_bot_token',
@@ -1526,6 +1530,7 @@ test('Contract 15: Over-deposit (> total) is blocked until corrected; editing mo
   };
 
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: r2,
     BOT_TOKEN: 'fake_bot_token',
@@ -1631,6 +1636,7 @@ test('Contract 16: Step-2 failure & double-deposit lock: no duplicate order on r
   };
 
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: r2,
     BOT_TOKEN: 'fake_bot_token',
@@ -1704,6 +1710,7 @@ test('Contract 17: Crash/stuck-confirming recovery & Full Paid deferral: never a
   };
 
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: r2,
     BOT_TOKEN: 'fake_bot_token',
@@ -2043,6 +2050,7 @@ test('Contract 19: Default sale is C Mụi (cmui), shown in summary, and persist
   };
 
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: r2,
     BOT_TOKEN: 'fake_bot_token',
@@ -2100,6 +2108,7 @@ test('Contract 20: Mandatory flowerTotal (no 0đ auto-fill) and >=50% deposit th
   };
 
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: r2,
     BOT_TOKEN: 'fake_bot_token',
@@ -2212,6 +2221,7 @@ test('Contract 21: Bot dynamically enforces OPS shared getOrderRules on rule cha
   };
 
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: r2,
     BOT_TOKEN: 'fake_bot_token',
@@ -2504,6 +2514,7 @@ test('Contract 24: Gemini 4 Hydrogen omits deprecated temperature, uses response
 
   try {
     const env = {
+      NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
       DB: db,
       MEDIA_R2: r2,
       BOT_TOKEN: 'fake_bot_token',
@@ -2796,6 +2807,7 @@ test('Contract 25: Gemini retry + Retry-After + budget guard, SSE interruption/m
   };
   const opsCalls = [];
   const env = {
+    NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
     DB: db,
     MEDIA_R2: r2,
     BOT_TOKEN: 'fake_bot_token',
@@ -3182,6 +3194,7 @@ test('Contract 27: Bot-to-OPS sync for bannerQty*35k + cardQty*10k, explicit-onl
 
   try {
     const env = {
+      NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
       DB: db,
       MEDIA_R2: r2,
       BOT_TOKEN: 'fake_bot_token',
@@ -3333,6 +3346,7 @@ test('Contract 28: Corrupted AI address with ASCII control chars is retried, str
 
   try {
     const env = {
+      NOW_ISO: '2026-11-25T12:00:00+07:00', // December fixture reference.
       DB: db,
       MEDIA_R2: r2,
       BOT_TOKEN: 'fake_bot_token',
