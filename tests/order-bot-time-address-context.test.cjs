@@ -767,3 +767,39 @@ test('7. Full Paid still requires bill photo, rejects duplicate /confirm with sa
   assert.equal(submitted.fields.time, '10:00');
   assert.equal(submitted.fields.address, '13H-14H Hưng Phú phường 9 quận 8, HCM');
 });
+
+// Same fixed caption on opposite sides of its delivery date: fixture clock must
+// not disable the past-date safety gate or create an OPS order for a stale date.
+test('8. A synthetic December delivery is accepted before its date and blocked after its date', async () => {
+  const { workerMod, d1Mod } = await loadModules();
+  const caption = 'Khách: QA Clock\nHoa: Bó hồng\nGiá: 500k\nNgày nhận: 25/12/2026\nGiờ: 10:00\nShip: Ghé lấy\nNguồn: Zalo';
+  for (const [nowIso, shouldCreate] of [
+    ['2026-11-25T12:00:00+07:00', true],
+    ['2027-01-01T12:00:00+07:00', false]
+  ]) {
+    const h = createBotHarness({ nowIso });
+    await workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: 8001,
+      message: {
+        message_id: 8001, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID },
+        photo: [{ file_id: 'qa_clock_sample', file_unique_id: 'qa_clock_sample_unique' }],
+        caption
+      }
+    }), h.env);
+    const drafts = await d1Mod.loadDrafts(h.db, OWNER_ID);
+    const draft = drafts[drafts.__active];
+    assert.ok(draft, 'The draft must be preserved');
+    if (shouldCreate) {
+      assert.equal(draft.fields.date, '2026-12-25');
+      assert.equal(draft.uncertainFields?.date, undefined);
+    } else {
+      assert.ok(draft.uncertainFields?.date, 'A date that has passed must still require clarification');
+    }
+    assert.equal(getButtonCallbacks(h.sentMessages.at(-1)).some(b => b.text === 'Tạo đơn'), shouldCreate);
+    await workerMod.handleTelegramWebhook(makeWebhookReq({
+      update_id: 8002,
+      message: { message_id: 8002, chat: { id: OWNER_ID, type: 'private' }, from: { id: OWNER_ID }, text: '/confirm' }
+    }), h.env);
+    assert.equal(h.opsCalls.filter(c => c.name === 'createOrder').length, Number(shouldCreate));
+  }
+});

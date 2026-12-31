@@ -351,6 +351,7 @@ describe('Inline Buttons 2: Photo + Caption -> Tạo đơn (OPS v33 Parity) -> T
       const tg = createTelegramHarness();
       const ops = createLiveV33OpsFetcher(pg, supaOps);
       const env = {
+        NOW_ISO: '2026-11-25T12:00:00+07:00', // Fixed reference for December delivery fixtures.
         ENVIRONMENT: 'production', SERVICE_NAME: 'meehoa-order-bot',
         DB: botD1, MEDIA_R2: botR2, BOT_TOKEN: 'tok', TELEGRAM_SECRET_TOKEN: WEBHOOK_SECRET,
         ALLOWED_USER_IDS: String(OWNER_ID), OPS_API_URL: PROD_OPS_URL, OPS_TOKEN: CMUI_SESSION,
@@ -431,6 +432,7 @@ describe('Inline Buttons 3: Sửa thông tin Flow & Stale Version Invalidation',
       const tg = createTelegramHarness();
       const ops = createLiveV33OpsFetcher(pg, supaOps);
       const env = {
+        NOW_ISO: '2026-11-25T12:00:00+07:00', // Fixed reference for December delivery fixtures.
         ENVIRONMENT: 'production', SERVICE_NAME: 'meehoa-order-bot',
         DB: botD1, MEDIA_R2: botR2, BOT_TOKEN: 'tok', TELEGRAM_SECRET_TOKEN: WEBHOOK_SECRET,
         ALLOWED_USER_IDS: String(OWNER_ID), OPS_API_URL: PROD_OPS_URL, OPS_TOKEN: CMUI_SESSION,
@@ -499,6 +501,7 @@ describe('Inline Buttons 4: Missing Shipping Buttons & Shop Book Ship Address Re
     const botR2 = createMockR2();
     const tg = createTelegramHarness();
     const env = {
+      NOW_ISO: '2026-11-25T12:00:00+07:00', // Fixed reference for December delivery fixtures.
       ENVIRONMENT: 'production', SERVICE_NAME: 'meehoa-order-bot',
       DB: botD1, MEDIA_R2: botR2, BOT_TOKEN: 'tok', TELEGRAM_SECRET_TOKEN: WEBHOOK_SECRET,
       ALLOWED_USER_IDS: String(OWNER_ID), TELEGRAM_FETCHER: tg.fetcher
@@ -567,6 +570,7 @@ describe('Inline Buttons 5: Hủy nháp, Replaced Draft Invalidation & Owner-Onl
     const botR2 = createMockR2();
     const tg = createTelegramHarness();
     const env = {
+      NOW_ISO: '2026-11-25T12:00:00+07:00', // Fixed reference for December delivery fixtures.
       ENVIRONMENT: 'production', SERVICE_NAME: 'meehoa-order-bot',
       DB: botD1, MEDIA_R2: botR2, BOT_TOKEN: 'tok', TELEGRAM_SECRET_TOKEN: WEBHOOK_SECRET,
       ALLOWED_USER_IDS: String(OWNER_ID), TELEGRAM_FETCHER: tg.fetcher
@@ -666,6 +670,7 @@ describe('Inline Buttons 6: Anti-Duplicate (Double Tap, Update Replay, Concurren
         }
       });
       const env = {
+        NOW_ISO: '2026-11-25T12:00:00+07:00', // Fixed reference for December delivery fixtures.
         ENVIRONMENT: 'production', SERVICE_NAME: 'meehoa-order-bot',
         DB: botD1, MEDIA_R2: botR2, BOT_TOKEN: 'tok', TELEGRAM_SECRET_TOKEN: WEBHOOK_SECRET,
         ALLOWED_USER_IDS: String(OWNER_ID), OPS_API_URL: PROD_OPS_URL, OPS_TOKEN: CMUI_SESSION,
@@ -776,6 +781,7 @@ describe('Inline Buttons 7: Deposit <50% Guard, Accessories Qty, Verbatim Captio
       const ops = createLiveV33OpsFetcher(pg, supaOps);
       const outboundGemini = [];
       const env = {
+        NOW_ISO: '2026-11-25T12:00:00+07:00', // Fixed reference for December delivery fixtures.
         ENVIRONMENT: 'production', SERVICE_NAME: 'meehoa-order-bot',
         DB: botD1, MEDIA_R2: botR2, BOT_TOKEN: 'tok', TELEGRAM_SECRET_TOKEN: WEBHOOK_SECRET,
         ALLOWED_USER_IDS: String(OWNER_ID), OPS_API_URL: PROD_OPS_URL, OPS_TOKEN: CMUI_SESSION,

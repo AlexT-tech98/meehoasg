@@ -563,7 +563,9 @@ test('/new creates fresh draft with pending status and empty fields', async () =
 // 26. Field update: multiple fields in one message
 // ---------------------------------------------------------------------------
 
-test('multi-field message updates all matching fields in one call', async () => {
+test('multi-field message updates all matching fields in one call', async (t) => {
+  // This synthetic December fixture must not expire based on the CI execution date.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-25T12:00:00+07:00') });
   const { handleUpdate, loadDrafts, saveDrafts } = await getCore();
   const { randomUUID } = require('node:crypto');
 
@@ -1112,7 +1114,9 @@ test('normalizeTime converts 9h, 9h30 to HH:MM', async () => {
 // ---------------------------------------------------------------------------
 // 59. Forwarded message with bullets and aliases
 // ---------------------------------------------------------------------------
-test('bulleted forwarded message parses customer, flower, date, time, and money', async () => {
+test('bulleted forwarded message parses customer, flower, date, time, and money', async (t) => {
+  // This synthetic December fixture must not expire based on the CI execution date.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-25T12:00:00+07:00') });
   const { handleUpdate, saveDrafts, loadDrafts } = await getCore();
   const { randomUUID } = require('node:crypto');
 
@@ -1909,7 +1913,9 @@ test('/confirm is blocked while draft has uncertain fields', async () => {
 // ---------------------------------------------------------------------------
 // 85. Providing valid value resolves uncertainty and allows /confirm
 // ---------------------------------------------------------------------------
-test('providing valid value resolves uncertainty, removes field from uncertainFields, and allows /confirm', async () => {
+test('providing valid value resolves uncertainty, removes field from uncertainFields, and allows /confirm', async (t) => {
+  // This synthetic December fixture must not expire based on the CI execution date.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-25T12:00:00+07:00') });
   const { handleUpdate, loadDrafts } = await getCore();
   const userId = 888555;
   handleUpdate({ userId, text: '/new', photoFileId: null, photoCaption: null, isBillHint: false, requestId: 'req-1' });

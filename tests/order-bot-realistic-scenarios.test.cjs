@@ -31,7 +31,9 @@ async function getRun() {
 // ---------------------------------------------------------------------------
 // Scenario 1: Hội thoại đầy đủ thông tin (Full conversation info)
 // ---------------------------------------------------------------------------
-test('Scenario 1: full floral order details create an accurate, confirmable draft', async () => {
+test('Scenario 1: full floral order details create an accurate, confirmable draft', async (t) => {
+  // This synthetic December fixture must not expire based on the CI execution date.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-25T12:00:00+07:00') });
   const { handleUpdate, loadDrafts, isConfirmable, draftSummary } = await getCore();
   const userId = 100001;
 
@@ -75,7 +77,9 @@ test('Scenario 1: full floral order details create an accurate, confirmable draf
 // ---------------------------------------------------------------------------
 // Scenario 2: Khách gửi nhiều tin nhắn rời rạc (Fragmented messages)
 // ---------------------------------------------------------------------------
-test('Scenario 2: multiple fragmented messages aggregate into a single cohesive draft', async () => {
+test('Scenario 2: multiple fragmented messages aggregate into a single cohesive draft', async (t) => {
+  // This synthetic December fixture must not expire based on the CI execution date.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-25T12:00:00+07:00') });
   const { handleUpdate, loadDrafts, isConfirmable } = await getCore();
   const userId = 100002;
 
@@ -169,7 +173,9 @@ test('Scenario 3: sequential forwards of photos and texts preserve order without
 // ---------------------------------------------------------------------------
 // Scenario 4: Khách đổi mẫu, ngày hoặc giờ (Customer amends order)
 // ---------------------------------------------------------------------------
-test('Scenario 4: customer amendments cleanly update fields while preserving prior history', async () => {
+test('Scenario 4: customer amendments cleanly update fields while preserving prior history', async (t) => {
+  // This synthetic December fixture must not expire based on the CI execution date.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-25T12:00:00+07:00') });
   const { handleUpdate, loadDrafts } = await getCore();
   const userId = 100004;
 
@@ -484,7 +490,9 @@ test('Scenario 10: crash recovery resets stuck confirming drafts and removes orp
 // Additional Real-World Cases: Natural Language, AI Fallback, and Immutability
 // ---------------------------------------------------------------------------
 
-test('Natural conversational message with Gemini AI extraction updates draft cleanly', async () => {
+test('Natural conversational message with Gemini AI extraction updates draft cleanly', async (t) => {
+  // This synthetic December fixture must not expire based on the CI execution date.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-25T12:00:00+07:00') });
   const { createOrderBotRunner } = await getRun();
   const { loadDrafts } = await getCore();
   const userId = 100011;
@@ -579,7 +587,9 @@ test('Unrelated chatter without keywords does not corrupt draft', async () => {
   assert.ok(sentMessages.some(m => m.includes('chưa được cấu hình đọc hội thoại') || m.includes('Chưa đọc được thông tin')));
 });
 
-test('Confirmed draft rejects further edits until operator un-confirms or creates new', async () => {
+test('Confirmed draft rejects further edits until operator un-confirms or creates new', async (t) => {
+  // This synthetic December fixture must not expire based on the CI execution date.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-25T12:00:00+07:00') });
   const { handleUpdate, loadDrafts } = await getCore();
   const userId = 100013;
 
