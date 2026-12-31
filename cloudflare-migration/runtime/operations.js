@@ -81,7 +81,7 @@ export function createOperationRpc(db){return async function rpc(name,args){
     const newTotal=total(next);let full=!!input.fullPaidRequested;
     if(full&&(!images.length||!bills.length||(next.shipping==='Shop book ship'&&!next.ship_confirmed)))return fail('FULL_PAID_EVIDENCE_REQUIRED','Full Paid cần ảnh mẫu, bill và phí ship đã xác nhận.');
     if(full&&before&&!before.full_paid&&!(input.newBillUrls||[]).length)return fail('FULL_PAID_EVIDENCE_REQUIRED','Bật Full Paid cần ảnh bill mới.');
-    if(full&&before?.full_paid&&newTotal>amount(before.full_paid_total)&&!(input.newBillUrls||[]).length){full=false;next.payment=`Đã thanh toán ${before.full_paid_total} đ`}
+    if(full&&before?.full_paid&&newTotal>amount(before.full_paid_total)&&!(input.newBillUrls||[]).length){full=false;next.payment=`Đã thanh toán ${amount(before.full_paid_total)} đ`}
     next.full_paid=full;
     if(full){next.full_paid_total=before?.full_paid&&!(input.newBillUrls||[]).length?before.full_paid_total:newTotal;next.full_paid_bill_urls=bills;next.full_paid_by=user.username;next.full_paid_at=now;next.full_paid_invalidated_at=null;next.full_paid_invalidated_reason='';next.payment='Đã thanh toán toàn bộ đơn'}
     else if(before?.full_paid){next.full_paid_invalidated_at=now;next.full_paid_invalidated_reason=newTotal>amount(before.full_paid_total)?'ORDER_TOTAL_INCREASED':'PAYMENT_STATUS_CHANGED'}
