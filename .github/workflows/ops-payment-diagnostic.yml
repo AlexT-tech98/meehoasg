@@ -31,3 +31,70 @@ jobs:
         env:
           AUDIT_DATABASE_URL: postgresql://audit:audit-local-only@localhost:5432/audit
         run: node --test tests/atomic-operations.test.cjs
+  baseline-compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run identical eight Order Bot suites on candidate and pristine baseline
+        run: |
+          mkdir -p "$RUNNER_TEMP/ops-acceptance"
+          npm ci --ignore-scripts
+          TESTS=(
+            tests/order-bot-fullpaid-tagnote-ux.test.cjs
+            tests/order-bot-inline-buttons.test.cjs
+            tests/order-bot-ops-contract.test.cjs
+            tests/order-bot-preview-thumbnails.test.cjs
+            tests/order-bot-production-readiness.test.cjs
+            tests/order-bot-realistic-scenarios.test.cjs
+            tests/order-bot-required-order-source.test.cjs
+            tests/order-bot.test.cjs
+          )
+          set +e
+          NODE_ENV=test node --test "${TESTS[@]}" > "$RUNNER_TEMP/ops-acceptance/candidate.log" 2>&1
+          candidate_status=$?
+          set -e
+          git worktree add --detach "$RUNNER_TEMP/pristine" d04b905fc87952f3aad6da15e56199a761dc83a8
+          cd "$RUNNER_TEMP/pristine"
+          npm ci --ignore-scripts
+          set +e
+          NODE_ENV=test node --test "${TESTS[@]}" > "$RUNNER_TEMP/ops-acceptance/baseline.log" 2>&1
+          baseline_status=$?
+          set -e
+          export candidate_status baseline_status
+          python3 - <<'PY'
+          import os,pathlib,re,json
+          d=pathlib.Path(os.environ['RUNNER_TEMP'])/'ops-acceptance'
+          def result(path):
+              text=path.read_text()
+              # TAP includes sub-suite parents; count failed leaf subtests by absence
+              # of a failing-subtest-count diagnostic, rather than treating parents as separate tests.
+              failures=[]
+              blocks=re.split(r'(?m)^(\s*not ok \d+ - .*\n)',text)
+              for i in range(1,len(blocks),2):
+                  line,body=blocks[i],blocks[i+1]
+                  diagnostic=body.split('# Subtest:',1)[0]
+                  if 'failureType: \'subtestsFailed\'' not in diagnostic and 'failureType: "subtestsFailed"' not in diagnostic:
+                      failures.append(re.sub(r'^\s*not ok \d+ - ','',line).strip())
+              summary={k:int(v) for k,v in re.findall(r'(?m)^# (tests|pass|fail|skipped) (\d+)$',text)}
+              return summary,sorted(failures)
+          base,b=result(d/'baseline.log')
+          cand,c=result(d/'candidate.log')
+          report={'baseline':base,'candidate':cand,'baseline_status':os.environ['baseline_status'],'candidate_status':os.environ['candidate_status'],'baseline_failures':b,'candidate_failures':c,'candidate_only':sorted(set(c)-set(b)),'baseline_only':sorted(set(b)-set(c))}
+          (d/'comparison.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+          print(json.dumps(report,ensure_ascii=False))
+          if not base or not cand or len(b)!=base.get('fail') or len(c)!=cand.get('fail') or b!=c or base!=cand:
+              raise SystemExit('Failure set or counts differ; do not waive regression gate.')
+          PY
+      - name: Upload only synthetic test summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-baseline-comparison
+          path: ${{ runner.temp }}/ops-acceptance/comparison.json
+          if-no-files-found: error
